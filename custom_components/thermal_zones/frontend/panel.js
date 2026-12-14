@@ -839,7 +839,7 @@ class ThermalZonesPanel extends HTMLElement {
     else if (this._editing && this._tool === "select" && this._selected) {
       const obj = this._objectOf(model, this._selected);
       if (obj?.line) parts.push(this._dimsForSegment(obj.line, model));
-      else if (obj?.shape) parts.push(this._dimsForRoom(obj.shape, model));
+      else if (obj?.shape) parts.push(this._dimsForRoom(obj.shape, model) + this._dimsForRoomWalls(obj, model));
     }
     if (this._polygon?.length) {
       const pts = this._polygon.map((p) => p.join(",")).join(" ");
@@ -1140,16 +1140,41 @@ class ThermalZonesPanel extends HTMLElement {
     const leftward = [-n[1], n[0]];
     const score = (q) => q[0] * leftward[0] + q[1] * leftward[1];
     const [left, right] = score(wall[0]) >= score(wall[1]) ? wall : [wall[1], wall[0]];
-    // The walls meeting this one at each corner: sizes end at their face.
+    const [before, after] = this._cornerInsets(room, wall, model);
+    const inset = left === wall[0] ? [before, after] : [after, before];
+    return { wall: [left, right], n, w: alongWall(left, right), inset };
+  }
+
+  // How far the faces of the walls meeting `wall` (an edge of `room`) lie
+  // from its two corners: sizes along it end there.
+  _cornerInsets(room, wall, model) {
     const sides = edges(room.shape);
     const i = sides.findIndex(([p, q]) => p === wall[0] && q === wall[1]);
     // Taken just beside the corner, on the wall that meets it there.
     const nearCorner = (edge, corner) => { const w = alongWall(corner, corner === edge[0] ? edge[1] : edge[0]); return w.point(Math.min(w.len / 2, planUnit(model))); };
     const prev = sides[(i - 1 + sides.length) % sides.length], next = sides[(i + 1) % sides.length];
-    const before = this._wallHalf(prev, room, model, nearCorner(prev, wall[0]));
-    const after = this._wallHalf(next, room, model, nearCorner(next, wall[1]));
-    const inset = left === wall[0] ? [before, after] : [after, before];
-    return { wall: [left, right], n, w: alongWall(left, right), inset };
+    return [this._wallHalf(prev, room, model, nearCorner(prev, wall[0])), this._wallHalf(next, room, model, nearCorner(next, wall[1]))];
+  }
+
+  // Every wall of a room with doors or windows in it, as one chain inside
+  // the room: face, each door and window, face.
+  _dimsForRoomWalls(room, model) {
+    if (!this._hasScale() || !room.shape) return "";
+    const tol = planUnit(model) * 0.8;
+    const lines = [...model.doors.filter((d) => d.areas.includes(room.area_id)), ...model.openings.filter((o) => o.area_id === room.area_id)]
+      .map((o) => o.line).filter(Boolean);
+    let out = "";
+    for (const wall of edges(room.shape)) {
+      const w = alongWall(wall[0], wall[1]);
+      const on = lines.filter((l) => l.every((q) => w.off(q) < tol && w.at(q) > -tol && w.at(q) < w.len + tol));
+      if (!on.length) continue;
+      const [i0, i1] = this._cornerInsets(room, wall, model);
+      const points = [w.point(i0), w.point(w.len - i1), ...on.flat()].sort((p, q) => w.at(p) - w.at(q));
+      const kept = points.filter((q, k) => k === 0 || dist(q, points[k - 1]) > this._screen(1));
+      const n = normal(wall[0], wall[1]).map((v) => v * this._insideSide(wall[0], wall[1], room.area_id, model));
+      out += this._dimChain(kept, n);
+    }
+    return out;
   }
 
   // The parts of a room's wall no other room shares: outer wall there,
