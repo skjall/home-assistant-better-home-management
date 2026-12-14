@@ -931,6 +931,11 @@ class ThermalZonesPanel extends HTMLElement {
     return objectId;
   }
 
+  // Remove names what goes, so it is not taken for one of the fields above it.
+  _deleteButton(type) {
+    return `<button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr(`delete_${type}`))}</button>`;
+  }
+
   _renderRoomDetails(model, areaId) {
     const climate = this._roomClimate(areaId);
     const cause = this._result?.affected?.[areaId];
@@ -1026,12 +1031,16 @@ class ThermalZonesPanel extends HTMLElement {
       areaSensor ? `${this.tr("from_area")}: ${this._entityName(areaSensor)}` : this.tr("from_area"));
     const chosen = room.heating_entity_ids || [];
     const rows = chosen.map((id) => `<div class="pick"><ha-icon icon="${ICON.radiator}"></ha-icon><span class="grow">${esc(this._hass.states[id] ? this._entityName(id) : id)}</span>
-      <button class="icon" data-action="heater-remove" data-entity="${esc(id)}" title="${esc(this.tr("delete"))}"><ha-icon icon="${ICON.discard}"></ha-icon></button></div>`).join("");
+      <button class="icon" data-action="heater-remove" data-entity="${esc(id)}" title="${esc(this.tr("remove_named", { name: this._hass.states[id] ? this._entityName(id) : id }))}"><ha-icon icon="${ICON.discard}"></ha-icon></button></div>`).join("");
     const addable = this._entityOptions(this._thermostats(), null, [room.area_id], null).filter((o) => !chosen.includes(o.value));
+    // Whatever else heats the room, as the backend read it (the area's
+    // thermostats without an own list, and placed radiators): shown, not removable here.
+    const inherited = (this._result?.temperatures?.[room.area_id]?.heaters || []).filter((id) => !chosen.includes(id));
+    const inheritedRows = inherited.map((id) => `<div class="pick inherited"><ha-icon icon="${ICON.radiator}"></ha-icon><span class="grow">${esc(this._entityName(id))}</span></div>`).join("");
     const offerSensor = sensors.length || room.temperature_entity_id;
     return `${offerSensor ? `<label>${esc(this.tr("temperature_sensor"))}${choice("room-temperature", tempOptions, room.temperature_entity_id || "")}</label>` : ""}
-      <label>${esc(this.tr("heating_title"))}</label>${rows}
-      ${addable.length ? choice("room-heating-add", [{ value: "", label: chosen.length ? this.tr("add") : this.tr("from_area") }, ...addable], "") : ""}`;
+      <label>${esc(this.tr("heating_title"))}</label>${rows}${inheritedRows}
+      ${addable.length ? choice("room-heating-add", [{ value: "", label: this.tr(chosen.length ? "add" : "choose_other") }, ...addable], "") : ""}`;
   }
 
   // A length in plan units as people read it, once the plan has a scale.
@@ -1154,7 +1163,7 @@ class ThermalZonesPanel extends HTMLElement {
         <label>${esc(this.tr("area"))}${choice("room-area", areaOptions(room?.area_id || "", used), room?.area_id || "")}</label>
         ${room ? this._roomSizeFields(room, model) : ""}
         ${room ? this._roomEntityFields(room, choice) : ""}
-        ${room ? `<button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>` : ""}`;
+        ${room ? `${this._deleteButton(sel.type)}` : ""}`;
     }
     if (sel?.type === "door") {
       const door = this._objectOf(model, sel);
@@ -1164,7 +1173,7 @@ class ThermalZonesPanel extends HTMLElement {
           <label>&nbsp;${choice("door-b", areaOptions(door.areas[1]), door.areas[1])}</label>
           ${this._widthField(door.line, model)}
           <label>${esc(this.tr("sensor"))}${choice("door-sensor", sensorOptions(door.entity_id, door.areas, true), door.entity_id || "")}</label>
-          <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
+          ${this._deleteButton(sel.type)}`;
       }
     }
     if (sel?.type === "opening") {
@@ -1175,7 +1184,7 @@ class ThermalZonesPanel extends HTMLElement {
           ${this._widthField(opening.line, model)}
           <label>${esc(this.tr("sensor"))}${choice("opening-sensor", sensorOptions(opening.entity_id, [opening.area_id], false), opening.entity_id || "")}</label>
           <label>${esc(this.tr("delay"))}<span class="inline"><input type="number" min="0" max="${this._maxDelay}" step="5" data-field="opening-delay" value="${opening.delay}"> ${esc(this.tr("seconds"))}</span></label>
-          <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
+          ${this._deleteButton(sel.type)}`;
       }
     }
     if (sel?.type === "measure" && this._measureLine) {
@@ -1190,7 +1199,7 @@ class ThermalZonesPanel extends HTMLElement {
           <label>${esc(this.tr("area"))}${choice("radiator-area", areaOptions(radiator.area_id), radiator.area_id)}</label>
           ${this._widthField(radiator.line, model)}
           <label>${esc(this.tr("thermostat"))}${choice("radiator-entity", this._entityOptions(this._thermostats(), radiator.entity_id, [radiator.area_id], this.tr("no_thermostat")), radiator.entity_id || "")}</label>
-          <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
+          ${this._deleteButton(sel.type)}`;
       }
     }
     const unplaced = Object.values(this._hass.areas || {}).filter((a) => !model.rooms.some((r) => r.area_id === a.area_id));
@@ -2028,7 +2037,10 @@ svg.tool-draw { cursor: crosshair; }
 .legend-item svg { width: 48px; height: 24px; flex: none; }
 label { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; font-size: 13px; color: var(--tz-muted); }
 .ac { position: relative; }
-input.choice { width: 100%; box-sizing: border-box; }
+input.choice { width: 100%; box-sizing: border-box; cursor: pointer; }
+/* The same arrow a dropdown has: this field is a choice. */
+.ac::after { content: ""; position: absolute; right: 14px; top: 15px; width: 7px; height: 7px; pointer-events: none;
+  border-right: 2px solid var(--tz-muted); border-bottom: 2px solid var(--tz-muted); transform: rotate(45deg); }
 .ac-list { margin-top: 2px; max-height: 240px; overflow-y: auto;
   background: var(--card-background-color); border: 1px solid var(--divider-color); border-radius: 8px;
   box-shadow: 0 4px 12px color-mix(in srgb, #000 25%, transparent); }
@@ -2040,6 +2052,8 @@ select, input[type="number"], input.choice {
   border: 1px solid var(--divider-color); border-radius: 8px; padding: 8px 10px; min-height: 40px;
 }
 input[type="number"] { width: 100px; }
+.pick.inherited { color: var(--tz-muted); }
+.ac input.choice { padding-right: 34px; text-overflow: ellipsis; }
 .inline { display: flex; align-items: center; gap: 8px; color: var(--primary-text-color); }
 `;
 

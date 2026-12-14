@@ -79,5 +79,11 @@
   "measure_length": "Length (m)",
   "width_cm": "Width (cm)",
   "depth_cm": "Depth (cm)",
-  "not_taken": "Not taken"
+  "not_taken": "Not taken",
+  "delete_room": "Remove room",
+  "delete_door": "Remove door",
+  "delete_opening": "Remove window",
+  "delete_radiator": "Remove radiator",
+  "choose_other": "Choose others",
+  "remove_named": "Remove {name}"
 }

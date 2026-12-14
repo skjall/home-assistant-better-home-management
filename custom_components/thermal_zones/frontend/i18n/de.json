@@ -79,5 +79,11 @@
   "measure_length": "Länge (m)",
   "width_cm": "Breite (cm)",
   "depth_cm": "Tiefe (cm)",
-  "not_taken": "Nicht übernommen"
+  "not_taken": "Nicht übernommen",
+  "delete_room": "Raum entfernen",
+  "delete_door": "Tür entfernen",
+  "delete_opening": "Fenster entfernen",
+  "delete_radiator": "Heizkörper entfernen",
+  "choose_other": "Andere wählen",
+  "remove_named": "{name} entfernen"
 }
