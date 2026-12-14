@@ -919,8 +919,11 @@ class ThermalZonesPanel extends HTMLElement {
   // assignment of the area applies; it is shown as the placeholder.
   _roomEntityFields(room, choice) {
     const areaSensor = this._hass.areas?.[room.area_id]?.temperature_entity_id;
+    // Only the temperature sensors that sit in this room; without any, there
+    // is nothing to choose and the field is left out.
     const sensors = Object.values(this._hass.states)
-      .filter((st) => st.entity_id.startsWith("sensor.") && st.attributes.device_class === "temperature")
+      .filter((st) => st.entity_id.startsWith("sensor.") && st.attributes.device_class === "temperature"
+        && this._entityArea(st.entity_id) === room.area_id)
       .map((st) => st.entity_id);
     const tempOptions = this._entityOptions(sensors, room.temperature_entity_id, [room.area_id],
       areaSensor ? `${this.tr("from_area")}: ${this._entityName(areaSensor)}` : this.tr("from_area"));
@@ -928,7 +931,8 @@ class ThermalZonesPanel extends HTMLElement {
     const rows = chosen.map((id) => `<div class="pick"><ha-icon icon="${ICON.radiator}"></ha-icon><span class="grow">${esc(this._hass.states[id] ? this._entityName(id) : id)}</span>
       <button class="icon" data-action="heater-remove" data-entity="${esc(id)}" title="${esc(this.tr("delete"))}"><ha-icon icon="${ICON.discard}"></ha-icon></button></div>`).join("");
     const addable = this._entityOptions(this._thermostats(), null, [room.area_id], null).filter((o) => !chosen.includes(o.value));
-    return `<label>${esc(this.tr("temperature_sensor"))}${choice("room-temperature", tempOptions, room.temperature_entity_id || "")}</label>
+    const offerSensor = sensors.length || room.temperature_entity_id;
+    return `${offerSensor ? `<label>${esc(this.tr("temperature_sensor"))}${choice("room-temperature", tempOptions, room.temperature_entity_id || "")}</label>` : ""}
       <label>${esc(this.tr("heating_title"))}</label>${rows}
       ${addable.length ? choice("room-heating-add", [{ value: "", label: chosen.length ? this.tr("add") : this.tr("from_area") }, ...addable], "") : ""}`;
   }
