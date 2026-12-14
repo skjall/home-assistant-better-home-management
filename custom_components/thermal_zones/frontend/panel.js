@@ -343,6 +343,14 @@ class ThermalZonesPanel extends HTMLElement {
     return new Map([...parent.keys()].map((a) => [a, find(a)]));
   }
 
+  // The selection, if its object exists in `model`; else nothing.
+  _stillThere(model, sel) {
+    if (!sel || !model) return null;
+    const ids = [...model.rooms.map((r) => r.area_id), ...model.doors.map((d) => d.id),
+      ...model.openings.map((o) => o.id), ...(model.radiators || []).map((h) => h.id)];
+    return ids.includes(sel.id) ? sel : null;
+  }
+
   _objectType(model, id) {
     if (model.rooms.some((r) => r.area_id === id)) return "room";
     if (model.doors.some((d) => d.id === id)) return "door";
@@ -1343,7 +1351,7 @@ class ThermalZonesPanel extends HTMLElement {
       this._draft = null;
       this._undo = [];
       this._redo = [];
-      this._selected = null;
+      this._selected = this._stillThere(this._house, this._selected);
       this._tool = "select";
       this._toast(this.tr("saved"));
     } catch (err) {
@@ -1363,7 +1371,7 @@ class ThermalZonesPanel extends HTMLElement {
       case "edit":
         if (!this._house) break;
         this._draft = clone(this._house);
-        this._selected = null;
+        // What was selected stays selected: editing starts where you were.
         this._tool = this._draft.rooms.length || this._draft.plan.svg ? "select" : "room";
         this._render();
         break;
@@ -1373,7 +1381,8 @@ class ThermalZonesPanel extends HTMLElement {
       case "discard": {
         const lost = this._draft;
         const undo = this._undo, redo = this._redo;
-        this._draft = null; this._undo = []; this._redo = []; this._selected = null; this._polygon = null;
+        this._draft = null; this._undo = []; this._redo = []; this._polygon = null;
+        this._selected = this._stillThere(this._house, this._selected);
         this._render();
         this._toast(this.tr("discarded"), {
           text: this.tr("undo"),
