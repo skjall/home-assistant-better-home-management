@@ -1003,14 +1003,15 @@ class ThermalZonesPanel extends HTMLElement {
       <label>${esc(this.tr("depth_cm"))}<input type="number" min="1" step="1" data-field="room-depth" value="${cm(box[3] - box[1])}"></label></div>`;
   }
 
-  // Entities to pick from: those of the given rooms first, a configured one
-  // that no longer exists kept as itself, `empty` (if any) on top.
+  // Only what sits in one of `areas`: a contact between two rooms is in one
+  // of them, a window's contact and a thermostat in their room. The current
+  // value stays offered even when it sits elsewhere.
   _entityOptions(ids, current, areas, empty) {
     const near = ids.filter((id) => areas.includes(this._entityArea(id)));
-    const ordered = [...near, ...ids.filter((id) => !near.includes(id))];
-    const missing = current && !this._hass.states[current] ? [{ value: current, label: current }] : [];
-    return [...(empty ? [{ value: "", label: empty }] : []), ...missing,
-      ...ordered.map((id) => ({ value: id, label: this._entityName(id) }))];
+    const kept = current && !near.includes(current)
+      ? [{ value: current, label: this._entityName(current) }] : [];
+    return [...(empty ? [{ value: "", label: empty }] : []), ...kept,
+      ...near.map((id) => ({ value: id, label: this._entityName(id) }))];
   }
 
   _thermostats() {
@@ -1021,26 +1022,24 @@ class ThermalZonesPanel extends HTMLElement {
   // assignment of the area applies; it is shown as the placeholder.
   _roomEntityFields(room, choice) {
     const areaSensor = this._hass.areas?.[room.area_id]?.temperature_entity_id;
-    // Only the temperature sensors that sit in this room; without any, there
-    // is nothing to choose and the field is left out.
     const sensors = Object.values(this._hass.states)
-      .filter((st) => st.entity_id.startsWith("sensor.") && st.attributes.device_class === "temperature"
-        && this._entityArea(st.entity_id) === room.area_id)
+      .filter((st) => st.entity_id.startsWith("sensor.") && st.attributes.device_class === "temperature")
       .map((st) => st.entity_id);
     const tempOptions = this._entityOptions(sensors, room.temperature_entity_id, [room.area_id],
       areaSensor ? `${this.tr("from_area")}: ${this._entityName(areaSensor)}` : this.tr("from_area"));
     const chosen = room.heating_entity_ids || [];
-    const rows = chosen.map((id) => `<div class="pick"><ha-icon icon="${ICON.radiator}"></ha-icon><span class="grow">${esc(this._hass.states[id] ? this._entityName(id) : id)}</span>
-      <button class="icon" data-action="heater-remove" data-entity="${esc(id)}" title="${esc(this.tr("remove_named", { name: this._hass.states[id] ? this._entityName(id) : id }))}"><ha-icon icon="${ICON.discard}"></ha-icon></button></div>`).join("");
+    const rows = chosen.map((id) => `<div class="pick"><ha-icon icon="${ICON.radiator}"></ha-icon><span class="grow">${esc(this._entityName(id))}</span>
+      <button class="icon" data-action="heater-remove" data-entity="${esc(id)}" title="${esc(this.tr("remove_named", { name: this._entityName(id) }))}"><ha-icon icon="${ICON.discard}"></ha-icon></button></div>`).join("");
     const addable = this._entityOptions(this._thermostats(), null, [room.area_id], null).filter((o) => !chosen.includes(o.value));
     // Whatever else heats the room, as the backend read it (the area's
     // thermostats without an own list, and placed radiators): shown, not removable here.
     const inherited = (this._result?.temperatures?.[room.area_id]?.heaters || []).filter((id) => !chosen.includes(id));
     const inheritedRows = inherited.map((id) => `<div class="pick inherited"><ha-icon icon="${ICON.radiator}"></ha-icon><span class="grow">${esc(this._entityName(id))}</span></div>`).join("");
-    const offerSensor = sensors.length || room.temperature_entity_id;
+    // Without a sensor in the room there is nothing to choose: the field is left out.
+    const offerSensor = tempOptions.length > 1;
     return `${offerSensor ? `<label>${esc(this.tr("temperature_sensor"))}${choice("room-temperature", tempOptions, room.temperature_entity_id || "")}</label>` : ""}
-      <label>${esc(this.tr("heating_title"))}</label>${rows}${inheritedRows}
-      ${addable.length ? choice("room-heating-add", [{ value: "", label: this.tr(chosen.length ? "add" : "choose_other") }, ...addable], "") : ""}`;
+      ${rows || inheritedRows || addable.length ? `<label>${esc(this.tr("heating_title"))}</label>${rows}${inheritedRows}
+      ${addable.length ? choice("room-heating-add", [{ value: "", label: this.tr(chosen.length ? "add" : "choose_other") }, ...addable], "") : ""}` : ""}`;
   }
 
   // A length in plan units as people read it, once the plan has a scale.
@@ -1151,9 +1150,8 @@ class ThermalZonesPanel extends HTMLElement {
       ...Object.values(this._hass.areas || {}).sort((a, b) => a.name.localeCompare(b.name))
         .filter((a) => a.area_id === current || !exclude.includes(a.area_id))
         .map((a) => ({ value: a.area_id, label: a.name }))];
-    // The contacts of the rooms involved come first.
-    const sensorOptions = (current, preferArea, allowPassage) => this._entityOptions(
-      this._contacts().map((st) => st.entity_id), current, preferArea, this.tr(allowPassage ? "passage" : "no_sensor"));
+    const sensorOptions = (current, areas, allowPassage) => this._entityOptions(
+      this._contacts().map((st) => st.entity_id), current, areas, this.tr(allowPassage ? "passage" : "no_sensor"));
     const choice = (field, options, current) => this._choice(field, options, current);
 
     if (sel?.type === "room" || sel?.type === "shape") {
