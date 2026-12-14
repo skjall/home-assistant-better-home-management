@@ -85,13 +85,31 @@ def test_the_plan_keeps_its_scale() -> None:
     assert house_from_dict(house_dict()).plan.scale is None
 
 
-def test_a_typed_width_stays_locked() -> None:
+def test_typed_sizes_stay_locked() -> None:
+    raw = house_dict()
+    raw["doors"][0]["locked"] = ["right", "width"]
+    house = house_from_dict(raw)
+    assert house.doors[0].locked == ("right", "width")
+    assert house_from_dict(house_to_dict(house)) == house
+    assert house_from_dict(house_dict()).doors[0].locked == ()
+
+
+def test_an_old_locked_width_is_read_as_one() -> None:
     raw = house_dict()
     raw["doors"][0]["width_locked"] = True
-    house = house_from_dict(raw)
-    assert house.doors[0].width_locked
-    assert house_from_dict(house_to_dict(house)) == house
-    assert not house_from_dict(house_dict()).doors[0].width_locked
+    assert house_from_dict(raw).doors[0].locked == ("width",)
+    raw["doors"][0]["locked"] = ["left", "right"]
+    assert house_from_dict(raw).doors[0].locked == ("right", "width")
+
+
+@pytest.mark.parametrize(
+    "locked", [["left", "width", "right"], ["left", "left"], ["top"]]
+)
+def test_no_more_than_two_sizes_hold(locked: list[str]) -> None:
+    raw = house_dict()
+    raw["doors"][0]["locked"] = locked
+    with pytest.raises(probatio.Invalid):
+        house_from_dict(raw)
 
 
 def test_the_plan_keeps_its_wall_thickness() -> None:

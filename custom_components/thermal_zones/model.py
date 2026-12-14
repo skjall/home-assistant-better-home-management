@@ -12,11 +12,11 @@ smuggle in a shape the calculation does not expect.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 import probatio
 
-from .const import MAX_DELAY_SECONDS, MAX_WALL_METRES
+from .const import MAX_DELAY_SECONDS, MAX_LOCKS, MAX_WALL_METRES
 
 type Point = tuple[float, float]
 
@@ -41,6 +41,28 @@ ROOM_SCHEMA = probatio.Schema(
     }
 )
 
+# Sizes of a wall object that can be locked; at most MAX_LOCKS at once.
+LOCKABLE: Final = ("left", "width", "right")
+
+
+def _once_each(value: list[str]) -> list[str]:
+    if len(set(value)) != len(value):
+        raise probatio.Invalid(f"locked twice: {value}")
+    return value
+
+
+_LOCKS = probatio.All(
+    [probatio.In(LOCKABLE)], probatio.Length(max=MAX_LOCKS), _once_each
+)
+
+_WALL_OBJECT_LOCKS: Final = {
+    # Sizes typed in by hand, oldest first: they hold until unlocked.
+    probatio.Optional("locked", default=list): _LOCKS,
+    # Stored before "locked" existed; read as a locked width.
+    probatio.Optional("width_locked"): bool,
+}
+
+
 DOOR_SCHEMA = probatio.Schema(
     {
         probatio.Required("id"): _ID,
@@ -51,8 +73,7 @@ DOOR_SCHEMA = probatio.Schema(
         # The hinge is at the first point of the line; the leaf swings to the
         # side the line's normal points to, or to the other one when flipped.
         probatio.Optional("swing_flipped", default=False): bool,
-        # A width typed in by hand: moving keeps it, nothing stretches it.
-        probatio.Optional("width_locked", default=False): bool,
+        **_WALL_OBJECT_LOCKS,
     }
 )
 
@@ -66,8 +87,7 @@ OPENING_SCHEMA = probatio.Schema(
             probatio.Coerce(int), probatio.Range(min=0, max=MAX_DELAY_SECONDS)
         ),
         probatio.Optional("line", default=None): _SEGMENT,
-        # A width typed in by hand: moving keeps it, nothing stretches it.
-        probatio.Optional("width_locked", default=False): bool,
+        **_WALL_OBJECT_LOCKS,
     }
 )
 
@@ -78,8 +98,7 @@ RADIATOR_SCHEMA = probatio.Schema(
         # The thermostat on it; a radiator without one is only drawn.
         probatio.Optional("entity_id", default=None): probatio.Any(None, _ID),
         probatio.Optional("line", default=None): _SEGMENT,
-        # A width typed in by hand: moving keeps it, nothing stretches it.
-        probatio.Optional("width_locked", default=False): bool,
+        **_WALL_OBJECT_LOCKS,
     }
 )
 
@@ -141,7 +160,7 @@ class Door:
     entity_id: str | None = None
     line: tuple[Point, Point] | None = None
     swing_flipped: bool = False
-    width_locked: bool = False
+    locked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,7 +172,7 @@ class Opening:
     entity_id: str | None = None
     delay: int = 0
     line: tuple[Point, Point] | None = None
-    width_locked: bool = False
+    locked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +183,7 @@ class Radiator:
     area_id: str
     entity_id: str | None = None
     line: tuple[Point, Point] | None = None
-    width_locked: bool = False
+    locked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +225,15 @@ def _point(raw: list[float]) -> Point:
     return (raw[0], raw[1])
 
 
+def _locks(item: dict[str, Any]) -> tuple[str, ...]:
+    """Return what a wall object holds; an old locked width counts as one."""
+    locked = list(item["locked"])
+    if item.get("width_locked") and "width" not in locked:
+        # Locked last, so the oldest lock gives way, as when typed.
+        locked = [*locked, "width"][-MAX_LOCKS:]
+    return tuple(locked)
+
+
 def _segment(raw: list[list[float]] | None) -> tuple[Point, Point] | None:
     return None if raw is None else (_point(raw[0]), _point(raw[1]))
 
@@ -236,7 +264,7 @@ def house_from_dict(raw: dict[str, Any]) -> House:
             entity_id=door["entity_id"],
             line=_segment(door["line"]),
             swing_flipped=door["swing_flipped"],
-            width_locked=door["width_locked"],
+            locked=_locks(door),
         )
         for door in data["doors"]
     )
@@ -247,7 +275,7 @@ def house_from_dict(raw: dict[str, Any]) -> House:
             entity_id=opening["entity_id"],
             delay=opening["delay"],
             line=_segment(opening["line"]),
-            width_locked=opening["width_locked"],
+            locked=_locks(opening),
         )
         for opening in data["openings"]
     )
@@ -257,7 +285,7 @@ def house_from_dict(raw: dict[str, Any]) -> House:
             area_id=radiator["area_id"],
             entity_id=radiator["entity_id"],
             line=_segment(radiator["line"]),
-            width_locked=radiator["width_locked"],
+            locked=_locks(radiator),
         )
         for radiator in data["radiators"]
     )
@@ -312,7 +340,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "entity_id": d.entity_id,
                 "line": points(d.line),
                 "swing_flipped": d.swing_flipped,
-                "width_locked": d.width_locked,
+                "locked": list(d.locked),
             }
             for d in house.doors
         ],
@@ -323,7 +351,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "entity_id": o.entity_id,
                 "delay": o.delay,
                 "line": points(o.line),
-                "width_locked": o.width_locked,
+                "locked": list(o.locked),
             }
             for o in house.openings
         ],
@@ -333,7 +361,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "area_id": h.area_id,
                 "entity_id": h.entity_id,
                 "line": points(h.line),
-                "width_locked": h.width_locked,
+                "locked": list(h.locked),
             }
             for h in house.radiators
         ],

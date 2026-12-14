@@ -343,8 +343,6 @@ class ThermalZonesPanel extends HTMLElement {
     this._selected = null;
     this._tool = "select";
     this._undo = [];
-    // Per wall object: the side whose gap was typed last ("left" or "right").
-    this._anchors = new Map();
     this._redo = [];
     this._gesture = null;
     this._polygon = null;
@@ -419,6 +417,7 @@ class ThermalZonesPanel extends HTMLElement {
 
   get _maxDelay() { return this._panel?.config?.max_delay ?? 0; }
   get _maxWall() { return this._panel?.config?.max_wall ?? 0; }
+  get _maxLocks() { return this._panel?.config?.max_locks ?? 2; }
 
   get _isAdmin() { return !!this._hass?.user?.is_admin; }
   get _editing() { return this._draft !== null; }
@@ -819,13 +818,14 @@ class ThermalZonesPanel extends HTMLElement {
     if (this._editing && this._tool === "select" && !this._gesture?.preview) {
       const obj = this._objectOf(model, this._selected);
       const onWall = KINDS[this._selected?.type]?.wall;
-      // A locked width has no grips to stretch it; it still moves.
-      const pts = onWall ? (obj?.width_locked ? null : obj?.line) : obj?.shape;
+      // Only ends that can move without changing a locked size have a grip.
+      const pts = onWall ? obj?.line : obj?.shape;
       const names = onWall ? ["a", "b"] : pts?.map((_, i) => `v${i}`);
+      const free = onWall && pts ? this._freeEnds(obj, model) : null;
       // The pointer over a grip says what dragging it does: stretch along the
       // wall for a wall object, move the corner for a room.
       const along = onWall && pts ? (Math.abs(pts[1][0] - pts[0][0]) >= Math.abs(pts[1][1] - pts[0][1]) ? "ew-resize" : "ns-resize") : "crosshair";
-      (pts || []).forEach((q, i) => parts.push(`<circle class="handle" data-handle="${names[i]}" cx="${q[0]}" cy="${q[1]}" r="${this._handleRadius()}" style="stroke-width:${this._screen(1.5)};cursor:${along}"/>`));
+      (pts || []).forEach((q, i) => (free && !free[i]) || parts.push(`<circle class="handle" data-handle="${names[i]}" cx="${q[0]}" cy="${q[1]}" r="${this._handleRadius()}" style="stroke-width:${this._screen(1.5)};cursor:${along}"/>`));
     }
     if (this._tool === "measure" && this._measureLine) {
       const [a, b] = this._measureLine;
@@ -1254,19 +1254,88 @@ class ThermalZonesPanel extends HTMLElement {
       <label>${esc(this.tr("hinge"))}${choice("door-hinge", sides, swing.hinge)}</label></div>`;
   }
 
-  // Width, with its lock, and the gaps to the left and right corner, in cm.
+  // Left gap, width and right gap in cm, each with its lock. A typed size
+  // is locked; at most two hold, the third follows.
   _segmentFields(obj, model) {
     if (!obj.line || !this._hasScale()) return "";
-    const lock = !!obj.width_locked;
     const size = this._segmentSizes(obj.line, model);
-    let out = `<label>${esc(this.tr("width_cm"))}<span class="inline"><input type="number" min="1" step="1" data-field="seg-width" value="${size["seg-width"]}">
-      <button class="icon" data-action="width-lock" aria-pressed="${lock}" title="${esc(this.tr(lock ? "width_locked" : "width_free"))}"><ha-icon icon="${lock ? ICON.locked : ICON.unlocked}"></ha-icon></button></span></label>`;
-    if (size["seg-left"] !== null) {
-      out += `<div class="pair"><label>${esc(this.tr("gap_left_cm"))}<input type="number" min="0" step="1" data-field="seg-left" value="${size["seg-left"]}"></label>
-        <label>${esc(this.tr("gap_right_cm"))}<input type="number" min="0" step="1" data-field="seg-right" value="${size["seg-right"]}"></label></div>`;
-    }
+    const field = (name, label, min) => {
+      const lock = (obj.locked || []).includes(name);
+      return `<label>${esc(this.tr(label))}<span class="inline"><input type="number" min="${min}" step="1" data-field="seg-${name}" value="${size[`seg-${name}`]}">
+        <button class="icon" data-action="lock" data-lock="${name}" aria-pressed="${lock}" title="${esc(this.tr(`${name}_${lock ? "locked" : "free"}`))}"><ha-icon icon="${lock ? ICON.locked : ICON.unlocked}"></ha-icon></button></span></label>`;
+    };
+    let out = field("width", "width_cm", 1);
+    if (size["seg-left"] !== null) out += `<div class="pair">${field("left", "gap_left_cm", 0)}${field("right", "gap_right_cm", 0)}</div>`;
     return out;
   }
+
+  // Lock a size of a wall object; past the most that can hold, the oldest
+  // gives way.
+  _lockSize(obj, name) {
+    obj.locked = [...(obj.locked || []).filter((n) => n !== name), name].slice(-this._maxLocks);
+  }
+
+  // Where a wall object lies when its `locked` sizes (cm by name) hold on
+  // its wall, starting from `line`: the free size follows. Null when they
+  // do not fit between the wall faces.
+  _placeBySizes(line, sizes, locked, model) {
+    const { wall, w, inset } = this._wallFrame(line, model);
+    const units = (name) => this._toUnits(cmToMetres(sizes[name]));
+    if (!wall) return locked.includes("width") ? segmentOnWall(line, mid(...line), units("width")) : line;
+    const ts = line.map((q) => w.at(q));
+    let lo = Math.min(...ts), hi = Math.max(...ts);
+    const has = (n) => locked.includes(n);
+    const start = () => inset[0] + units("left"), end = () => w.len - inset[1] - units("right");
+    if (has("left") && has("right")) { lo = start(); hi = end(); }
+    else if (has("width") && has("left")) { lo = start(); hi = lo + units("width"); }
+    else if (has("width") && has("right")) { hi = end(); lo = hi - units("width"); }
+    else if (has("width")) { const c = (lo + hi) / 2; lo = c - units("width") / 2; hi = c + units("width") / 2; }
+    else if (has("left")) { hi = start() + (hi - lo); lo = start(); }
+    else if (has("right")) { lo = end() - (hi - lo); hi = end(); }
+    if (hi - lo <= 0 || lo < inset[0] - 0.01 || hi > w.len - inset[1] + 0.01) return null;
+    return sameWay(line, [w.point(lo), w.point(hi)]);
+  }
+
+  // After the walls changed under them, wall objects that did not move
+  // themselves are put back onto their locked sizes. False when one does
+  // not fit any more: the change cannot keep them.
+  _keepLocks(before, model) {
+    for (const kind of ["doors", "openings", "radiators"]) {
+      for (const o of model[kind] || []) {
+        const was = (before[kind] || []).find((x) => x.id === o.id);
+        if (!o.locked?.length || !o.line || !was?.line || JSON.stringify(was.line) !== JSON.stringify(o.line)) continue;
+        const sizes = this._sizesByName(was.line, before);
+        if (o.locked.some((n) => sizes[n] === null)) continue;
+        // Off its wall now, nothing can be measured: the lock cannot hold.
+        if (!this._wallFrame(o.line, model).wall) return false;
+        const line = this._placeBySizes(o.line, sizes, o.locked, model);
+        if (!line) return false;
+        o.line = line;
+      }
+    }
+    return true;
+  }
+
+  // Whether `line` keeps every size `obj` has locked.
+  _holds(obj, line, model) {
+    const locked = obj.locked || [];
+    if (!locked.length) return true;
+    const before = this._sizesByName(obj.line, model), after = this._sizesByName(line, model);
+    return locked.every((n) => before[n] === null || Math.abs(before[n] - after[n]) < 0.5);
+  }
+
+  // Which of its two ends a wall object can move with its locks kept:
+  // those a nudge along its wall leaves every locked size alone.
+  _freeEnds(obj, model) {
+    const step = this._toUnits(0.01) || planUnit(model) * 0.1;
+    const [a, b] = obj.line, u = [(b[0] - a[0]) / dist(a, b), (b[1] - a[1]) / dist(a, b)];
+    return [0, 1].map((i) => {
+      const line = obj.line.map((q, k) => (k === i ? [q[0] - u[0] * step * (i ? -1 : 1), q[1] - u[1] * step * (i ? -1 : 1)] : q));
+      return this._holds(obj, line, model);
+    });
+  }
+
+
 
   // Width and depth of a rectangular room in cm.
   _roomSizeFields(room, model) {
@@ -1346,6 +1415,12 @@ class ThermalZonesPanel extends HTMLElement {
       "seg-left": wall ? this._toCm(Math.min(...ts) - inset[0]) : null,
       "seg-right": wall ? this._toCm(w.len - inset[1] - Math.max(...ts)) : null,
     };
+  }
+
+  // The same sizes by lock name: left, width, right.
+  _sizesByName(line, model) {
+    const s = this._segmentSizes(line, model);
+    return { left: s["seg-left"], width: s["seg-width"], right: s["seg-right"] };
   }
 
   _toUnits(metres) {
@@ -1571,10 +1646,19 @@ class ThermalZonesPanel extends HTMLElement {
   // --- editing --------------------------------------------------------------
 
   _change(mutate) {
-    this._undo.push(clone(this._draft));
+    const before = clone(this._draft);
+    mutate(this._draft);
+    // Locked sizes hold through every change; one that cannot keep them
+    // does not happen.
+    if (!this._keepLocks(before, this._draft)) {
+      this._draft = before;
+      this._toast(this.tr("size_locked"));
+      this._render();
+      return;
+    }
+    this._undo.push(before);
     if (this._undo.length > 100) this._undo.shift();
     this._redo = [];
-    mutate(this._draft);
     this._render();
   }
 
@@ -1673,8 +1757,6 @@ class ThermalZonesPanel extends HTMLElement {
       if (dist(raw, g.start) < unit * 0.4) return;
       g.moved = true;
       this._undo.push(clone(g.orig));
-      // Placed by hand now: a typed gap no longer holds it.
-      this._anchors.delete(g.sel.id);
       this._redo = [];
     }
     const d = [this._gridSnap(raw[0] - g.start[0]), this._gridSnap(raw[1] - g.start[1])];
@@ -1695,7 +1777,13 @@ class ThermalZonesPanel extends HTMLElement {
           }
         }
       }
-      g.dims = this._dimsForRoom(obj.shape, model);
+      // Locked sizes of the wall objects on its walls hold, or it stays.
+      if (!this._keepLocks(g.orig, model)) {
+        Object.assign(model, clone(g.orig));
+        if (!g.refused) this._toast(this.tr("size_locked"));
+        g.refused = true;
+      }
+      g.dims = this._dimsForRoom(this._objectOf(model, g.sel).shape, model);
       return;
     }
     const [a0, b0] = orig.line;
@@ -1711,6 +1799,12 @@ class ThermalZonesPanel extends HTMLElement {
       const c = mid(a0, b0);
       const placed = this._placeOnWall([c[0] + d[0], c[1] + d[1]], dist(a0, b0));
       if (!placed) return;
+      // What is locked holds: it does not move off its sizes.
+      if (!this._holds(orig, placed.line, g.orig)) {
+        if (!g.refused) this._toast(this.tr("size_locked"));
+        g.refused = true;
+        return;
+      }
       obj.line = sameWay(orig.line, placed.line);
       // Onto another wall: the rooms beside it are worked out again.
       const before = this._wallOf(orig.line, g.orig);
@@ -1790,8 +1884,9 @@ class ThermalZonesPanel extends HTMLElement {
     const kind = KINDS[this._tool].list;
     const hit = (this._draft[kind] || []).find((o) => o.line && overlapOnWall(o.line, [s, t], unit));
     if (hit) {
-      if (hit.width_locked) this._toast(this.tr("width_locked"));
-      else this._change((m) => { m[kind].find((o) => o.id === hit.id).line = sameWay(hit.line, spanOnWall(hit.line, [s, t])); });
+      const longer = sameWay(hit.line, spanOnWall(hit.line, [s, t]));
+      if (!this._holds(hit, longer, this._draft)) this._toast(this.tr("size_locked"));
+      else this._change((m) => { m[kind].find((o) => o.id === hit.id).line = longer; });
       this._selected = { type: this._tool, id: hit.id };
       this._render();
       return;
@@ -1953,58 +2048,39 @@ class ThermalZonesPanel extends HTMLElement {
       this._change((m) => { m.plan.scale = units / metres; });
       return;
     }
-    if (field === "seg-left" || field === "seg-right") {
-      // Moves it along its wall; its width stays.
+    if (field === "seg-left" || field === "seg-right" || field === "seg-width") {
+      // The typed size is locked; the other locked one holds, and what is
+      // free follows.
       const cm = parseNumber(value);
-      const units = cm >= 0 ? this._toUnits(cmToMetres(cm)) : null;
+      const name = field.slice(4);
       const obj = this._objectOf(this._draft, sel);
-      const { wall, w, inset } = obj?.line ? this._wallFrame(obj.line, this._draft) : {};
-      const width = obj?.line ? dist(...obj.line) : 0;
-      // From the face of the wall it meets, and no further than the other face.
-      if (units === null || !wall || units + width > w.len - inset[0] - inset[1] + 0.01) { this._refuseInput(); return; }
-      const start = field === "seg-left" ? inset[0] + units : w.len - inset[1] - units - width;
-      // The side last typed is where it stays when its width changes.
-      this._anchors.set(sel.id, field === "seg-left" ? "left" : "right");
+      if (cm === null || (name === "width" ? cm <= 0 : cm < 0) || !obj?.line || !this._hasScale()) { this._refuseInput(); return; }
+      const locked = [...(obj.locked || []).filter((n) => n !== name), name].slice(-this._maxLocks);
+      const sizes = this._sizesByName(obj.line, this._draft);
+      sizes[name] = cm;
+      const line = this._placeBySizes(obj.line, sizes, locked, this._draft);
+      if (!line) { this._refuseInput(); return; }
       this._change((m) => {
         const o = this._objectOf(m, sel);
-        // Keep which end is which: a door's ends say where it hinges.
-        const first = w.at(o.line[0]) <= w.at(o.line[1]);
-        const ends = [w.point(start), w.point(start + width)];
-        o.line = first ? ends : [ends[1], ends[0]];
+        o.line = line;
+        this._lockSize(o, name);
       });
       return;
     }
-    if (field === "seg-width" || field === "room-width" || field === "room-depth") {
+    if (field === "room-width" || field === "room-depth") {
       const cm = parseNumber(value);
       const units = cm > 0 ? this._toUnits(cmToMetres(cm)) : null;
       if (!units) { this._refuseInput(); return; }
       this._change((m) => {
         const obj = this._objectOf(m, sel);
         if (!obj) return;
-        if (field === "seg-width") {
-          // Held at the side whose gap was typed last, else around its middle;
-          // on its wall and no further than its corners.
-          // A typed width is the real one: it is locked from then on.
-          const anchor = this._anchors.get(sel.id);
-          const { wall, w } = this._wallFrame(obj.line, m);
-          if (anchor && wall) {
-            const ts = obj.line.map((q) => w.at(q));
-            const lo = anchor === "left" ? Math.min(...ts) : Math.max(...ts) - units;
-            const from = Math.max(0, Math.min(w.len - units, lo));
-            obj.line = sameWay(obj.line, [w.point(from), w.point(from + Math.min(units, w.len))]);
-          } else {
-            obj.line = sameWay(obj.line, segmentOnWall(this._wallOf(obj.line, m) || obj.line, mid(...obj.line), units));
-          }
-          obj.width_locked = true;
-        } else {
-          const [x0, y0, x1, y1] = rectOf(obj.shape);
-          const [l, t, rt, b] = this._roomInsets(obj.shape, m);
-          const axis = field === "room-width" ? 0 : 1, far = field === "room-width" ? x1 : y1;
-          const near = field === "room-width" ? x0 : y0;
-          // The typed size is inside the walls; the outline runs along their middle.
-          const span = units + (axis ? t + b : l + rt);
-          obj.shape = obj.shape.map((q) => (q[axis] === far ? (axis ? [q[0], near + span] : [near + span, q[1]]) : q));
-        }
+        const [x0, y0, x1, y1] = rectOf(obj.shape);
+        const [l, t, rt, b] = this._roomInsets(obj.shape, m);
+        const axis = field === "room-width" ? 0 : 1, far = field === "room-width" ? x1 : y1;
+        const near = field === "room-width" ? x0 : y0;
+        // The typed size is inside the walls; the outline runs along their middle.
+        const span = units + (axis ? t + b : l + rt);
+        obj.shape = obj.shape.map((q) => (q[axis] === far ? (axis ? [q[0], near + span] : [near + span, q[1]]) : q));
       });
       return;
     }
@@ -2182,9 +2258,14 @@ class ThermalZonesPanel extends HTMLElement {
         this._render();
         break;
       }
-      case "width-lock": {
-        const sel = this._selected;
-        this._change((m) => { const o = this._objectOf(m, sel); if (o) o.width_locked = !o.width_locked; });
+      case "lock": {
+        const sel = this._selected, name = el.dataset.lock;
+        this._change((m) => {
+          const o = this._objectOf(m, sel);
+          if (!o) return;
+          if ((o.locked || []).includes(name)) o.locked = o.locked.filter((n) => n !== name);
+          else this._lockSize(o, name);
+        });
         break;
       }
       case "heater-remove": {

@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import (
     MAX_DELAY_SECONDS,
+    MAX_LOCKS,
     MAX_WALL_METRES,
     PANEL_ELEMENT,
     PANEL_ICON,
@@ -80,6 +81,7 @@ async def async_register(hass: HomeAssistant) -> None:
             # Limits the panel's inputs enforce, from where the backend holds them.
             "max_delay": MAX_DELAY_SECONDS,
             "max_wall": MAX_WALL_METRES,
+            "max_locks": MAX_LOCKS,
         },
     )
 

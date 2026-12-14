@@ -22,3 +22,6 @@ MAX_SVG_BYTES: Final = 2_000_000
 MAX_DELAY_SECONDS: Final = 3600
 # Thickest wall the plan takes, in metres.
 MAX_WALL_METRES: Final = 2.0
+# Of left gap, width and right gap of a wall object, how many can be locked:
+# the third always follows from the wall.
+MAX_LOCKS: Final = 2
