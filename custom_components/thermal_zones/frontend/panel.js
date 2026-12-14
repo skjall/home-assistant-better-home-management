@@ -86,7 +86,7 @@ function frame(a, b, unit) {
   const n = normal(a, b);
   const j = unit * 0.9;
   const jamb = (p) => line([p[0] + n[0] * j, p[1] + n[1] * j], [p[0] - n[0] * j, p[1] - n[1] * j], "jamb", unit * 0.45);
-  return line(a, b, "gap", unit * 0.75) + jamb(a) + jamb(b);
+  return line(a, b, "gap", unit * 0.8) + jamb(a) + jamb(b);
 }
 
 function doorSymbol(state, a, b, unit) {
@@ -95,12 +95,12 @@ function doorSymbol(state, a, b, unit) {
   let out = frame(a, b, unit);
   if (state === "closed") {
     // Closed: the leaf fills the gap, a little heavier than the wall.
-    out += line(a, b, "leaf", unit * 0.9);
+    out += line(a, b, "leaf", unit * 1.0);
   } else if (state === "open") {
     // The leaf swung open by 90 degrees from the hinge at a, with its arc.
     const tip = [a[0] + n[0] * width, a[1] + n[1] * width];
     out += line(a, tip, "leaf", unit * 0.5);
-    out += `<path class="swing" d="M${tip[0]},${tip[1]} A${width},${width} 0 0 ${n[0] * (b[1] - a[1]) - n[1] * (b[0] - a[0]) > 0 ? 1 : 0} ${b[0]},${b[1]}" style="stroke-width:${unit * 0.25}"/>`;
+    out += `<path class="swing" d="M${tip[0]},${tip[1]} A${width},${width} 0 0 ${n[0] * (b[1] - a[1]) - n[1] * (b[0] - a[0]) > 0 ? 1 : 0} ${b[0]},${b[1]} L${a[0]},${a[1]} Z" style="stroke-width:${unit * 0.25}"/>`;
   } else if (state === "passage") {
     out += line(a, b, "passage", unit * 0.5, `stroke-dasharray="0 ${unit * 1.3}"`);
   } else {
@@ -115,13 +115,14 @@ function windowSymbol(look, a, b, unit) {
   const shift = (p, k) => [p[0] + n[0] * o * k, p[1] + n[1] * o * k];
   let out = frame(a, b, unit);
   if (look === "closed") {
+    out += line(a, b, "glass", unit * 0.7);
     out += line(shift(a, 1), shift(b, 1), "pane", unit * 0.25) + line(shift(a, -1), shift(b, -1), "pane", unit * 0.25);
   } else if (look === "no_sensor") {
     // Dotted like a passage: drawn where it is, no sensor behind it.
     const dots = `stroke-dasharray="0 ${unit * 1.3}"`;
     out += line(shift(a, 1), shift(b, 1), "pane nosensor", unit * 0.4, dots) + line(shift(a, -1), shift(b, -1), "pane nosensor", unit * 0.4, dots);
   } else if (look === "source") {
-    out += line(a, b, "window-open source", unit * 1.6);
+    out += line(a, b, "window-halo", unit * 2.4) + line(a, b, "window-open source", unit * 1.6);
   } else if (look === "open" || look === "pending") {
     out += line(a, b, `window-open ${look}`, unit * 0.9, look === "pending" ? `stroke-dasharray="${unit * 1.2} ${unit * 0.8}"` : "");
   } else {
@@ -143,6 +144,17 @@ const CONTACT_LOOK = {
 
 // One plan unit: a hundredth of the plan's longer side. Every size on the
 // plan is a multiple of it, so symbols look alike on any plan.
+// How warm a room is, as a tint of its floor: 18 °C and colder stays
+// neutral, 25 °C and warmer is the full tint. Absolute, not against the
+// thermostat: a thermostat on eco would make every room look hot. Blue is
+// never used here; it belongs to "cold coming in".
+const WARM_FROM = 18, WARM_TO = 25;
+function roomWarmth(current, isDark) {
+  if (current === null || !Number.isFinite(current)) return 0;
+  const t = Math.min(1, Math.max(0, (current - WARM_FROM) / (WARM_TO - WARM_FROM)));
+  return Math.round(t * 30);
+}
+
 const planUnit = (model) => Math.max(model.plan.width, model.plan.height) / 100;
 
 const uid = (prefix) => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -174,6 +186,7 @@ class ThermalZonesPanel extends HTMLElement {
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
+    this.toggleAttribute("dark", !!hass.themes?.darkMode);
     if (first) this._init();
     else this._maybeRender();
   }
@@ -457,11 +470,17 @@ class ThermalZonesPanel extends HTMLElement {
     const parts = [];
     parts.push(`<defs>
       <pattern id="hatch" width="${unit * 1.6}" height="${unit * 1.6}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-        <line x1="0" y1="0" x2="0" y2="${unit * 1.6}" class="hatch-line" style="stroke-width:${unit * 0.45}"/>
+        <line x1="0" y1="0" x2="0" y2="${unit * 1.6}" class="hatch-line" style="stroke-width:${unit * 0.35}"/>
       </pattern>
       <pattern id="gridpat" width="${GRID * unit / 10 * 5}" height="${GRID * unit / 10 * 5}" patternUnits="userSpaceOnUse">
         <path d="M ${GRID * unit / 10 * 5} 0 L 0 0 0 ${GRID * unit / 10 * 5}" class="grid-line" style="stroke-width:${unit * 0.15}"/>
       </pattern>
+      <filter id="lift" x="-10%" y="-10%" width="120%" height="125%">
+        <feGaussianBlur in="SourceAlpha" stdDeviation="${unit * 1.2}"/>
+        <feOffset dy="${unit * 0.5}" result="b"/>
+        <feFlood class="lift-flood"/>
+        <feComposite in2="b" operator="in"/>
+      </filter>
       <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="${3.2}" markerHeight="${3.2}" orient="auto-start-reverse">
         <path d="M0,0 L10,5 L0,10 z" class="arrow-head"/>
       </marker>
@@ -472,13 +491,27 @@ class ThermalZonesPanel extends HTMLElement {
     }
     if (model.plan.svg) parts.push(`<g class="import">${this._importedInner(model.plan.svg)}</g>`);
 
-    // Rooms
+    // Rooms, on a soft shadow of the whole flat.
+    const shaped = model.rooms.filter((r) => r.shape);
+    if (shaped.length) parts.push(`<g filter="url(#lift)">${shaped.map((r) => `<polygon class="footprint" points="${r.shape.map((p) => p.join(",")).join(" ")}"/>`).join("")}</g>`);
+    const dark = !!this._hass.themes?.darkMode;
     for (const room of model.rooms) {
       if (!room.shape) continue;
       const affected = !!st.affected[room.area_id];
-      const cls = ["room", affected ? "affected" : "", st.chain.rooms.has(room.area_id) ? "on-chain" : "",
+      const climate = this._climate(room.area_id);
+      const warm = affected ? 0 : roomWarmth(climate.current, dark);
+      // The room with the open window itself: cold comes in here first.
+      const isSource = affected && st.affected[room.area_id].areas.length === 1;
+      const cls = ["room", affected ? "affected" : "", isSource ? "source" : "", st.chain.rooms.has(room.area_id) ? "on-chain" : "",
         this._isSelected("room", room.area_id) ? "selected" : "", st.problems.has(room.area_id) ? "problem" : ""].join(" ");
-      parts.push(`<polygon class="${cls}" data-type="room" data-id="${esc(room.area_id)}" data-area="${esc(room.area_id)}" points="${room.shape.map((p) => p.join(",")).join(" ")}"/>`);
+      parts.push(`<polygon class="${cls}" data-type="room" data-id="${esc(room.area_id)}" data-area="${esc(room.area_id)}" style="--w:${warm}%" points="${room.shape.map((p) => p.join(",")).join(" ")}"/>`);
+      if (warm) {
+        // A warm glow along the inside of the walls: reads as warmth on a
+        // dark floor, where a flat orange tint turns brown.
+        const pts = room.shape.map((p) => p.join(",")).join(" ");
+        const clip = `clip-${room.area_id}`;
+        parts.push(`<clipPath id="${esc(clip)}"><polygon points="${pts}"/></clipPath><polygon class="glow" clip-path="url(#${esc(clip)})" style="--g:${warm / 30};stroke-width:${unit * 2.4}" points="${pts}"/>`);
+      }
       if (affected) parts.push(`<polygon class="hatch ${st.chain.rooms.has(room.area_id) ? "on-chain" : ""}" points="${room.shape.map((p) => p.join(",")).join(" ")}"/>`);
     }
 
@@ -495,8 +528,8 @@ class ThermalZonesPanel extends HTMLElement {
         const m = mid(door.line[0], door.line[1]);
         const n = normal(door.line[0], door.line[1]);
         const side = from ? Math.sign((from[0] - m[0]) * n[0] + (from[1] - m[1]) * n[1]) || 1 : 1;
-        const a = [m[0] + n[0] * side * unit * 4, m[1] + n[1] * side * unit * 4];
-        const b = [m[0] - n[0] * side * unit * 4, m[1] - n[1] * side * unit * 4];
+        const a = [m[0] + n[0] * side * unit * 2.8, m[1] + n[1] * side * unit * 2.8];
+        const b = [m[0] - n[0] * side * unit * 2.8, m[1] - n[1] * side * unit * 2.8];
         const onChain = st.chain.doors.has(door.id);
         parts.push(`<line class="flow ${onChain ? "on-chain" : ""}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" marker-end="url(#arrow)"/>`);
       }
@@ -522,7 +555,7 @@ class ThermalZonesPanel extends HTMLElement {
       const look = state === "open" ? (counting ? "source" : pending ? "pending" : "open") : state;
       const extra = [st.chain.sources.has(opening.id) ? "on-chain" : "", this._isSelected("opening", opening.id) ? "selected" : ""].join(" ");
       const [a, b] = opening.line;
-      parts.push(`<g class="sym ${extra}"><title>${esc(this._openingName(opening))}</title>${windowSymbol(look, a, b, unit)}</g>`);
+      parts.push(`<g class="sym opening ${extra}"><title>${esc(this._openingName(opening))}</title>${windowSymbol(look, a, b, unit)}</g>`);
       parts.push(`<line class="hit" data-type="opening" data-id="${esc(opening.id)}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
       const m = mid(a, b);
       if (look === "source") parts.push(this._badge(m, ICON.source, "badge cold", unit));
@@ -564,7 +597,7 @@ class ThermalZonesPanel extends HTMLElement {
     const name = this._areaName(room.area_id);
     const font = Math.max(unit * 2.3, 12 * (this._px || 1));
     const w = font * 11, h = font * 4.2;
-    const temp = climate.current !== null ? `${this._num(climate.current)} °` : "";
+    const temp = climate.current !== null ? `${this._num(climate.current)}°` : "";
     // Name and temperature only: the hatching already says "cold coming in",
     // and an icon next to a number reads as a verdict on that number.
     return `<foreignObject class="label-fo" x="${center[0] - w / 2}" y="${center[1] - h / 2}" width="${w}" height="${h}" pointer-events="none">
@@ -705,12 +738,14 @@ class ThermalZonesPanel extends HTMLElement {
   _renderLegend() {
     const u = 2.4;
     const item = (svg, label) => `<div class="legend-item"><svg viewBox="0 0 48 26">${svg}</svg><span>${esc(label)}</span></div>`;
-    const wall = (inner) => `<line class="legend-wall" x1="0" y1="18" x2="48" y2="18" style="stroke-width:${u * 0.5}"/><g class="sym">${inner}</g>`;
+    const wall = (inner) => `<line class="legend-wall" x1="0" y1="18" x2="48" y2="18" style="stroke-width:${u}"/><g class="sym">${inner}</g>`;
     const badge = (icon, cls) => this._badge([24, 18], icon, `badge ${cls}`, u * 1.9);
     return `<div class="legend">
       ${item(wall(windowSymbol("source", [8, 18], [40, 18], u)) + badge(ICON.source, "cold"), this.tr("legend_source"))}
       ${item(`<defs><pattern id="legend-hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" class="hatch-line" style="stroke-width:1.6"/></pattern></defs>
         <rect class="room affected" x="2" y="3" width="44" height="20" style="stroke-width:1"/><rect x="2" y="3" width="44" height="20" fill="url(#legend-hatch)"/>`, this.tr("legend_affected"))}
+      ${item(`<defs><linearGradient id="legend-warm"><stop offset="0" class="legend-warm-0"/><stop offset="1" class="legend-warm-1"/></linearGradient></defs>
+        <rect x="2" y="3" width="44" height="20" fill="url(#legend-warm)" class="legend-warm"/>`, this.tr("legend_warm", { from: WARM_FROM, to: WARM_TO }))}
       ${item(wall(doorSymbol("open", [32, 18], [14, 18], u)), this.tr("legend_door_open"))}
       ${item(wall(doorSymbol("closed", [14, 18], [32, 18], u)), this.tr("legend_door_closed"))}
       ${item(wall(doorSymbol("passage", [12, 18], [36, 18], u)), this.tr("legend_passage"))}
@@ -739,7 +774,7 @@ class ThermalZonesPanel extends HTMLElement {
       chips.push(`<button class="chip cold" data-action="select" data-type="opening" data-id="${esc(cause.source)}"><ha-icon icon="${ICON.source}"></ha-icon>${esc(source ? this._entityName(source.entity_id) : cause.source)}</button>`);
       cause.doors.forEach((doorId, i) => {
         const door = model.doors.find((d) => d.id === doorId);
-        const label = door?.entity_id ? this._entityName(door.entity_id) : this.tr("passage_short");
+        const label = door?.entity_id ? this._entityName(door.entity_id) : this.tr("passage");
         chips.push(`<ha-icon icon="${ICON.chevron}" class="muted sep"></ha-icon>`);
         chips.push(`<button class="chip" data-action="select" data-type="door" data-id="${esc(doorId)}"><ha-icon icon="${door?.entity_id ? ICON.door : ICON.passage}"></ha-icon>${esc(label)}</button>`);
         chips.push(`<ha-icon icon="${ICON.chevron}" class="muted sep"></ha-icon>`);
@@ -1219,8 +1254,13 @@ const STYLE = `
   --tz-cold-soft: color-mix(in srgb, var(--tz-cold) 14%, transparent);
   --tz-warn: var(--warning-color, #ff9800);
   --tz-heat: var(--state-climate-heat-color, var(--deep-orange-color, #ff6f22));
-  --tz-wall: color-mix(in srgb, var(--primary-text-color) 55%, transparent);
-  --tz-room: var(--card-background-color, #fff);
+  --tz-floor: color-mix(in srgb, var(--primary-text-color) 5%, var(--card-background-color, #fff));
+  --tz-room: var(--tz-floor);
+  --tz-wall: color-mix(in srgb, var(--primary-text-color) 55%, var(--tz-floor));
+  --tz-leaf: color-mix(in srgb, var(--primary-text-color) 90%, var(--tz-floor));
+  --tz-cold-ink: color-mix(in srgb, var(--tz-cold) 75%, var(--primary-text-color));
+  --tz-cold-floor: color-mix(in srgb, var(--tz-cold) 22%, var(--tz-floor));
+  --tz-select: color-mix(in srgb, var(--primary-color) 70%, var(--primary-text-color));
   --tz-muted: var(--secondary-text-color);
   display: block;
   height: 100%;
@@ -1266,12 +1306,14 @@ button.text.danger { color: var(--error-color, #db4437); }
 .chip.cold-soft { border-color: var(--divider-color); }
 .chip.dashed { border-style: dashed; color: var(--tz-muted); }
 .body { display: flex; height: calc(100% - var(--header-height, 56px)); }
-.stage { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 16px; gap: 12px; }
+.stage { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 16px; gap: 12px; margin: 16px; align-self: flex-start; max-height: calc(100% - 32px);
+  background: var(--ha-card-background, var(--card-background-color)); border-radius: var(--ha-card-border-radius, 12px);
+  border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color)); }
 .details { width: 360px; flex: none; overflow-y: auto; padding: 16px; margin: 16px 16px 16px 0; align-self: flex-start; max-height: calc(100% - 32px);
   background: var(--ha-card-background, var(--card-background-color)); border-radius: var(--ha-card-border-radius, 12px);
   border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color)); }
 :host([narrow]) .body { flex-direction: column; height: auto; min-height: calc(100% - var(--header-height, 56px)); }
-:host([narrow]) .stage { padding: 8px; flex: none; }
+:host([narrow]) .stage { padding: 8px; flex: none; margin: 8px; align-self: stretch; }
 :host([narrow]) .details { width: auto; margin: 0 8px 8px; max-height: none; align-self: stretch; }
 :host([narrow]) svg.plan { flex: none; height: auto; }
 svg.plan { flex: 1; width: 100%; min-height: 0; touch-action: none; user-select: none; }
@@ -1288,34 +1330,48 @@ button.tool.active { background: color-mix(in srgb, var(--primary-color) 16%, va
 /* --- plan --- */
 .grid { fill: url(#gridpat); pointer-events: none; }
 .grid-line { fill: none; stroke: var(--divider-color); }
-.room { fill: var(--tz-room); stroke: var(--tz-wall); stroke-width: calc(var(--u) * .5); stroke-linejoin: round; cursor: pointer; transition: opacity .2s; }
-.room.affected { fill: color-mix(in srgb, var(--tz-cold) 12%, var(--tz-room)); }
-.room.selected { stroke: var(--primary-color); stroke-width: calc(var(--u) * .9); }
+.room { fill: color-mix(in srgb, var(--tz-heat) calc(var(--w, 0%) * var(--tz-tint, 1)), var(--tz-floor)); stroke: var(--tz-wall); stroke-width: calc(var(--u) * .6);
+  stroke-linejoin: miter; cursor: pointer; transition: opacity .2s, filter .2s; }
+.room.affected { fill: var(--tz-cold-floor); }
+.glow { fill: none; stroke: var(--tz-heat); stroke-opacity: calc(var(--g) * var(--tz-glow, .35)); filter: blur(calc(var(--u) * .6px)); pointer-events: none; }
+svg.focus .glow { opacity: .35; }
+:host([dark]) { --tz-tint: .45; --tz-glow: .8; }
+.room.source { fill: color-mix(in srgb, var(--tz-cold) 38%, var(--tz-floor)); }
+.room.selected { stroke: var(--tz-select); stroke-width: calc(var(--u) * 1.2); }
+.footprint { fill: #000; stroke: #000; stroke-width: calc(var(--u) * .6); pointer-events: none; }
+.lift-flood { flood-color: color-mix(in srgb, #000 22%, transparent); }
 .room.problem { stroke-dasharray: calc(var(--u) * 1.4) calc(var(--u) * .9); stroke: var(--tz-warn); }
 .room.imported { vector-effect: non-scaling-stroke; }
 .hatch { fill: url(#hatch); stroke: none; pointer-events: none; }
-.hatch-line { stroke: var(--tz-cold); stroke-opacity: .55; }
+.hatch-line { stroke: var(--tz-cold-ink); }
 g.import .assignable { cursor: pointer; }
 g.import .assignable:hover { stroke: var(--primary-color); }
 g.import .selected { stroke: var(--primary-color) !important; stroke-width: 3px; vector-effect: non-scaling-stroke; }
 .sym { pointer-events: none; stroke-linecap: round; fill: none; }
-.sym .gap { stroke: var(--tz-room); stroke-linecap: butt; }
+.sym .gap { stroke: var(--tz-floor); stroke-linecap: butt; }
+.sym.opening .gap { stroke: var(--primary-background-color); }
 .sym .jamb { stroke: var(--tz-wall); }
-.sym .leaf { stroke: var(--tz-wall); }
-.sym .swing { stroke: var(--tz-muted); fill: none; stroke-dasharray: 2 2; }
+.sym .leaf { stroke: var(--tz-leaf); }
+.sym .swing { stroke: var(--tz-muted); fill: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+.sym .glass { stroke: color-mix(in srgb, var(--primary-text-color) 10%, transparent); stroke-linecap: butt; }
+.sym .window-halo { stroke: color-mix(in srgb, var(--tz-cold) 25%, transparent); }
 .sym .passage { stroke: var(--tz-muted); stroke-linecap: round; }
 .sym .leaf.unavailable, .sym .pane.unavailable { stroke: var(--tz-muted); }
 .sym .leaf.missing, .sym .pane.missing { stroke: var(--tz-warn); }
 .sym .pane { stroke: var(--tz-wall); }
 .sym .pane.nosensor { stroke-linecap: round; }
 .sym .window-open { stroke: var(--tz-cold); }
-.sym.cold .leaf, .sym.cold .swing { stroke: var(--tz-cold); }
-.sym.selected .leaf, .sym.selected .pane, .sym.selected .jamb { stroke: var(--primary-color); }
+.sym.cold .leaf, .sym.cold .swing { stroke: var(--tz-cold-ink); }
+.sym.cold .swing { fill: color-mix(in srgb, var(--tz-cold) 14%, transparent); }
+.sym.selected .leaf, .sym.selected .pane, .sym.selected .jamb { stroke: var(--tz-select); }
 .legend-wall { stroke: var(--tz-wall); }
+.legend-warm { stroke: var(--tz-wall); stroke-width: 1; }
+.legend-warm-0 { stop-color: var(--tz-floor); }
+.legend-warm-1 { stop-color: color-mix(in srgb, var(--tz-heat) 30%, var(--tz-floor)); }
 .hit { stroke: transparent; stroke-width: calc(var(--u) * 4); cursor: pointer; stroke-linecap: round; }
-.flow { stroke: var(--tz-cold); stroke-width: calc(var(--u) * .7); stroke-linecap: round; pointer-events: none;
+.flow { stroke: var(--tz-cold-ink); stroke-width: calc(var(--u) * .8); stroke-linecap: round; pointer-events: none;
   stroke-dasharray: calc(var(--u) * 1.4) calc(var(--u) * .9); animation: flow 1.2s linear infinite; }
-.arrow-head { fill: var(--tz-cold); }
+.arrow-head { fill: var(--tz-cold-ink); }
 @keyframes flow { to { stroke-dashoffset: calc(var(--u) * -2.3); } }
 @media (prefers-reduced-motion: reduce) { .flow { animation: none; stroke-dasharray: none; } }
 .badge circle { fill: var(--card-background-color); stroke-width: calc(var(--u) * .45); }
@@ -1328,12 +1384,14 @@ g.import .selected { stroke: var(--primary-color) !important; stroke-width: 3px;
 .badge.warn circle { stroke: var(--tz-warn); }
 .badge.warn ha-icon { color: var(--tz-warn); }
 .label { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; line-height: 1.15; color: var(--primary-text-color); }
-.label .name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: clip; max-width: 100%; }
-.label .meta { display: flex; align-items: center; gap: .25em; color: var(--tz-muted); }
+.label .name, .label .meta:not(:empty) { padding: 0 .3em; border-radius: .25em; background: color-mix(in srgb, var(--tz-floor) 80%, transparent); }
+.label .name { font-size: .9em; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: clip; max-width: 100%; }
+.label .meta { display: flex; align-items: center; gap: .25em; font-size: 1.2em; font-variant-numeric: tabular-nums; }
 .label .i-cold { color: var(--tz-cold); }
 .i-heat { color: var(--tz-heat); }
 svg.focus .room:not(.on-chain), svg.focus .flow:not(.on-chain),
 svg.focus .sym:not(.on-chain), svg.focus .hatch:not(.on-chain), svg.focus .label:not(.on-chain) { opacity: .35; }
+svg.focus .room:not(.on-chain) { filter: saturate(.2); }
 svg.disabled .hatch, svg.disabled .flow { display: none; }
 .preview { fill: color-mix(in srgb, var(--primary-color) 12%, transparent); stroke: var(--primary-color); stroke-width: calc(var(--u) * .5); stroke-dasharray: calc(var(--u) * 1) calc(var(--u) * .6); }
 polyline.preview { fill: none; }
@@ -1363,7 +1421,7 @@ svg.tool-draw { cursor: crosshair; }
 .status.cold ha-icon { color: var(--tz-cold); }
 .status.warn ha-icon { color: var(--tz-warn); }
 .status.off, .status.muted { border: 1px dashed var(--divider-color); background: none; color: var(--tz-muted); }
-.status.calm ha-icon { color: var(--tz-muted); }
+.status.calm ha-icon { color: var(--success-color, #4caf50); }
 .stats { display: flex; gap: 24px; margin: 12px 0; flex-wrap: wrap; }
 .big { font-size: 28px; font-weight: 300; }
 .pill { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border-radius: 14px; border: 1px solid var(--divider-color); font-size: 13px; --mdc-icon-size: 16px; color: var(--tz-muted); }
