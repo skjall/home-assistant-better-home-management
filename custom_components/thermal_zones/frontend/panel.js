@@ -475,7 +475,6 @@ class ThermalZonesPanel extends HTMLElement {
     empty.innerHTML = this._fatal
       ? `<p>${esc(this._fatal)}</p>`
       : `<ha-icon icon="${ICON.room}"></ha-icon><h2>${esc(this.tr("empty_title"))}</h2>
-         <p>${esc(this.tr(this._isAdmin ? "empty_text" : "empty_view"))}</p>
          ${this._isAdmin ? `<button class="primary" data-action="edit">${esc(this.tr("edit"))}</button>` : ""}`;
     this._svg.style.display = hasPlan || this._editing ? "" : "none";
     if (model) this._renderPlan(model);
@@ -510,7 +509,6 @@ class ThermalZonesPanel extends HTMLElement {
       `<button class="tool ${this._tool === name ? "active" : ""}" data-action="tool" data-tool="${name}" title="${esc(label)}" aria-pressed="${this._tool === name}">
          <ha-icon icon="${icon}"></ha-icon><span>${esc(label)}</span></button>`;
     const imported = !!this._draft.plan.svg;
-    const hint = { room: "hint_room", polygon: "hint_polygon", door: "hint_door", opening: "hint_opening", radiator: "hint_radiator", assign: "hint_assign" }[this._tool];
     return `
       <div class="toolrow">
         ${tool("select", ICON.select, this.tr("tool_select"))}
@@ -520,7 +518,7 @@ class ThermalZonesPanel extends HTMLElement {
         ${tool("radiator", ICON.radiator, this.tr("tool_radiator"))}
         <button class="tool" data-action="import" title="${esc(this.tr("tool_import"))}"><ha-icon icon="${ICON.import}"></ha-icon><span>${esc(this.tr("tool_import"))}</span></button>
       </div>
-      ${hint ? `<div class="hint">${esc(this.tr(hint))}</div>` : ""}`;
+`;
   }
 
   // What each object looks like right now, derived once per render.
@@ -828,8 +826,7 @@ class ThermalZonesPanel extends HTMLElement {
     const enabled = st.result ? st.result.enabled : this._house?.enabled;
     const toggle = `<button class="row toggle" data-action="toggle-enabled" role="switch" aria-checked="${!!enabled}" ${this._isAdmin ? "" : "disabled"}>
         <ha-icon icon="${enabled ? ICON.power : ICON.off}" class="${enabled ? "" : "muted"}"></ha-icon>
-        <span class="grow"><span class="strong">${esc(this.tr("active"))}</span>
-        <span class="sub">${esc(this.tr(enabled ? "active_on" : "inactive"))}</span></span>
+        <span class="grow strong">${esc(this.tr("active"))}</span>
         <span class="switch ${enabled ? "on" : ""}"><span></span></span></button>`;
     const pending = Object.entries(st.pending).map(([id, when]) => {
       const opening = model.openings.find((o) => o.id === id);
@@ -1600,7 +1597,6 @@ svg.plan { flex: 1; width: 100%; min-height: 0; touch-action: none; user-select:
 button.tool { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid var(--divider-color); background: var(--card-background-color); font-size: 14px; --mdc-icon-size: 20px; }
 button.tool.active { background: color-mix(in srgb, var(--primary-color) 16%, var(--card-background-color)); border-color: var(--primary-color); }
 :host([narrow]) button.tool span { display: none; }
-.hint { font-size: 13px; color: var(--tz-muted); }
 
 /* --- plan --- */
 .grid { fill: url(#gridpat); pointer-events: none; }
