@@ -847,7 +847,7 @@ class ThermalZonesPanel extends HTMLElement {
     // not only while it is dragged: what is typed in the details is seen here.
     else if (this._editing && this._tool === "select" && this._selected) {
       const obj = this._objectOf(model, this._selected);
-      if (obj?.line) parts.push(this._dimsForSegment(obj.line, model));
+      if (obj?.line) parts.push(this._dimsForSegment(obj.line, model, this._selected.type === "door" ? obj : null));
       else if (obj?.shape) {
         // All chains of the room share one set of placed numbers.
         const taken = [];
@@ -1001,7 +1001,11 @@ class ThermalZonesPanel extends HTMLElement {
   // --- details --------------------------------------------------------------
 
   _renderDetails(model) {
-    if (this._editing) return this._renderEditDetails(model);
+    // Editing: the card stores what is drawn so far and stays in the editor.
+    if (this._editing) {
+      return `${this._renderEditDetails(model)}
+        <div class="card-actions"><button class="primary" data-action="apply"><ha-icon icon="${ICON.done}"></ha-icon>${esc(this.tr("apply"))}</button></div>`;
+    }
     const sel = this._selected;
     if (sel?.type === "room") return this._renderRoomDetails(model, sel.id);
     if (sel?.type === "door" || sel?.type === "opening") return this._renderContactDetails(model, sel);
@@ -1556,16 +1560,19 @@ class ThermalZonesPanel extends HTMLElement {
   }
 
   // Own length and the gaps to both corners of its wall, as one chain inside the room.
-  _dimsForSegment(line, model) {
+  // `door`: a door's chain clears the arc its leaf sweeps.
+  _dimsForSegment(line, model, door = null) {
     if (!this._hasScale()) return "";
     const { wall, n, w, inset } = this._wallFrame(line, model);
+    const swing = door ? normal(...line).map((v) => (door.swing_flipped ? -v : v)) : null;
+    const offset = swing && swing[0] * n[0] + swing[1] * n[1] > 0 ? 14 + dist(...line) / (this._px || 1) : 14;
     if (!wall) return this._dimChain(line, n);
     // The chain runs from wall face to wall face, not from corner to corner.
     const faces = [w.point(inset[0]), w.point(w.len - inset[1])];
     const points = [...faces, line[0], line[1]].sort((p, q) => w.at(p) - w.at(q));
     // Ends that sit on a corner add no gap.
     const kept = points.filter((q, i) => i === 0 || dist(q, points[i - 1]) > this._screen(1));
-    return this._dimChain(kept, n);
+    return this._dimChain(kept, n, offset);
   }
 
   // Width along the top, depth along the right, outside the outline.
@@ -1821,7 +1828,7 @@ class ThermalZonesPanel extends HTMLElement {
         else obj.area_id = left || right || "";
       }
     }
-    g.dims = this._dimsForSegment(obj.line, model);
+    g.dims = this._dimsForSegment(obj.line, model, g.sel.type === "door" ? obj : null);
   }
 
   _onPointerMove(e) {
@@ -2169,7 +2176,8 @@ class ThermalZonesPanel extends HTMLElement {
     }));
   }
 
-  async _save() {
+  // `stay`: store and keep editing what was stored.
+  async _save(stay = false) {
     const draft = this._draft;
     // Rooms still waiting for an area cannot be stored; they stay in the
     // editor with their field marked rather than vanishing.
@@ -2188,11 +2196,15 @@ class ThermalZonesPanel extends HTMLElement {
     }
     try {
       this._house = await this._hass.callWS({ type: "thermal_zones/save", house: draft });
-      this._draft = null;
-      this._undo = [];
-      this._redo = [];
+      if (stay) {
+        this._draft = clone(this._house);
+      } else {
+        this._draft = null;
+        this._undo = [];
+        this._redo = [];
+        this._tool = "select";
+      }
       this._selected = this._stillThere(this._house, this._selected);
-      this._tool = "select";
       this._toast(this.tr("saved"));
     } catch (err) {
       this._toast(this.tr("save_failed", { reason: this._reason(err) }));
@@ -2217,6 +2229,9 @@ class ThermalZonesPanel extends HTMLElement {
         break;
       case "save":
         this._save();
+        break;
+      case "apply":
+        this._save(true);
         break;
       case "discard": {
         const lost = this._draft;
@@ -2385,6 +2400,7 @@ button.primary {
 }
 button.text { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 18px; color: var(--primary-color); font-weight: 500; }
 button.text.danger { color: var(--error-color, #db4437); }
+.card-actions { display: flex; justify-content: flex-end; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--divider-color); }
 .chip {
   display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 12px; border-radius: 8px;
   border: 1px solid var(--outline-color, var(--divider-color)); background: var(--card-background-color); font-size: 14px;
