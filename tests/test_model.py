@@ -41,3 +41,36 @@ def test_a_delay_beyond_an_hour_is_refused() -> None:
     raw["openings"][0]["delay"] = 4000
     with pytest.raises(probatio.Invalid):
         house_from_dict(raw)
+
+
+def test_rooms_carry_their_sensor_and_heating_and_radiators_round_trip() -> None:
+    raw = house_dict()
+    raw["rooms"][1]["temperature_entity_id"] = "sensor.kitchen_temperature"
+    raw["rooms"][1]["heating_entity_ids"] = ["climate.kitchen"]
+    raw["radiators"] = [
+        {
+            "id": "h1",
+            "area_id": "kitchen",
+            "entity_id": "climate.kitchen",
+            "line": [[300, 0], [360, 0]],
+        },
+        {"id": "h2", "area_id": "living", "line": None},
+    ]
+    house = house_from_dict(raw)
+    assert house.rooms[1].heating_entity_ids == ("climate.kitchen",)
+    assert house.radiators[1].entity_id is None
+    assert house_from_dict(house_to_dict(house)) == house
+
+
+def test_a_stored_house_without_the_new_fields_still_loads() -> None:
+    raw = house_dict()
+    del raw["radiators"]
+    for room in raw["rooms"]:
+        room.pop("temperature_entity_id", None)
+        room.pop("heating_entity_ids", None)
+    house = house_from_dict(raw)
+    assert house.radiators == ()
+    assert all(
+        r.temperature_entity_id is None and r.heating_entity_ids == ()
+        for r in house.rooms
+    )

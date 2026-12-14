@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from custom_components.thermal_zones.model import house_from_dict
 from custom_components.thermal_zones.zones import (
     Contact,
     ContactState,
     ProblemKind,
+    Reading,
+    Temperature,
     calculate,
 )
 
@@ -28,6 +32,10 @@ def contacts(**states: ContactState) -> dict[str, Contact]:
             {"window": WINDOW, "front": FRONT_DOOR, "kitchen_door": KITCHEN_DOOR}[key]
         ] = Contact(state, NOW - timedelta(hours=1))
     return base
+
+
+def run_with(states: dict[str, Contact], readings: dict[str, Reading]):
+    return calculate(house_from_dict(house_dict()), states.get, AREAS, NOW, readings)
 
 
 def run(states: dict[str, Contact], raw: dict | None = None, now: datetime = NOW):
@@ -132,3 +140,32 @@ def test_a_window_without_a_sensor_is_drawn_but_lets_no_cold_in() -> None:
     assert result.affected == {}
     assert result.looks["o_plain"] == "no_sensor"
     assert not any(p.object_id == "o_plain" for p in result.problems)
+
+
+def test_missing_room_entities_reported_by_the_readings_become_problems() -> None:
+    readings = {"kitchen": Reading(missing=("kitchen", "h_kitchen"))}
+    result = calculate(
+        house_from_dict(house_dict()), contacts().get, AREAS, NOW, readings
+    )
+    ids = {p.object_id for p in result.problems if p.kind is ProblemKind.MISSING_ENTITY}
+    assert ids == {"kitchen", "h_kitchen"}
+
+
+def test_a_room_without_reading_takes_the_mean_of_its_open_neighbours() -> None:
+    readings = {"living": Reading(20.0), "kitchen": Reading(23.0, ("climate.k",))}
+    result = run_with(contacts(kitchen_door=ContactState.OPEN), readings)
+    hall = result.temperatures["hall"]
+    assert hall.estimated
+    assert hall.value == pytest.approx(21.5)
+    assert result.temperatures["kitchen"] == Temperature(23.0, False, ("climate.k",))
+
+
+def test_an_estimate_passes_on_to_a_room_behind_it_but_not_through_closed_doors() -> (
+    None
+):
+    readings = {"living": Reading(20.0)}
+    closed = run_with(contacts(), readings)
+    assert closed.temperatures["kitchen"].value is None
+    opened = run_with(contacts(kitchen_door=ContactState.OPEN), readings)
+    assert opened.temperatures["kitchen"].estimated
+    assert opened.temperatures["kitchen"].value == pytest.approx(20.0)

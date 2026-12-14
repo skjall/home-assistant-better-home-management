@@ -29,6 +29,8 @@ def house_dict() -> dict[str, Any]:
             {
                 "area_id": "kitchen",
                 "shape": [[200, 0], [600, 0], [600, 300], [200, 300]],
+                "temperature_entity_id": "sensor.kitchen_temperature",
+                "heating_entity_ids": ["climate.kitchen_radiator"],
             },
             {
                 "area_id": "living",
@@ -74,6 +76,14 @@ def house_dict() -> dict[str, Any]:
                 "delay": 60,
                 "line": [[0, 300], [0, 380]],
             },
+        ],
+        "radiators": [
+            {
+                "id": "h_kitchen",
+                "area_id": "kitchen",
+                "entity_id": "climate.kitchen_radiator",
+                "line": [[300, 290], [400, 290]],
+            }
         ],
     }
 

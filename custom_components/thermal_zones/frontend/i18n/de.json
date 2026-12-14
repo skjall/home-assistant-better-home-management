@@ -71,5 +71,17 @@
   "legend_no_sensor": "Fenster ohne Sensor",
   "legend_warm": "Raumtemperatur {from}–{to} °C",
   "search": "Suchen …",
-  "no_match": "Kein Treffer"
+  "no_match": "Kein Treffer",
+  "tool_radiator": "Heizkörper",
+  "hint_radiator": "An einer Wand ziehen",
+  "radiator": "Heizkörper",
+  "thermostat": "Thermostat",
+  "no_thermostat": "Ohne Thermostat",
+  "temperature_sensor": "Temperatursensor",
+  "from_area": "Wie im Bereich",
+  "add": "Hinzufügen …",
+  "estimated": "Aus Nachbarräumen",
+  "legend_radiator": "Heizkörper",
+  "legend_radiator_heating": "Heizkörper heizt",
+  "legend_estimated": "Aus Nachbarräumen"
 }

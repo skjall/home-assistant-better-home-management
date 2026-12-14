@@ -185,3 +185,37 @@ async def test_a_room_taken_off_the_plan_takes_its_device(
     await hass.async_block_till_done()
     assert bedroom() is None
     assert await async_remove_config_entry_device(hass, setup_entry, device)
+
+
+async def test_rooms_read_their_sensor_and_heating_and_report_what_is_missing(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
+    coordinator = setup_entry.runtime_data
+    temps = coordinator.data.temperatures
+    assert temps["kitchen"].value is None
+    missing = {
+        p.object_id for p in coordinator.data.problems if p.kind == "missing_entity"
+    }
+    assert {"kitchen", "h_kitchen"} <= missing
+
+    hass.states.async_set(
+        "climate.kitchen_radiator",
+        "heat",
+        {"hvac_modes": ["off", "heat"], "current_temperature": 21.0},
+    )
+    hass.states.async_set("sensor.kitchen_temperature", "22.5")
+    await hass.async_block_till_done()
+    coordinator._async_recalculate()
+    kitchen = coordinator.data.temperatures["kitchen"]
+    assert kitchen.value == 22.5
+    assert kitchen.heaters == ("climate.kitchen_radiator",)
+
+    # The sensor is watched: a new value is picked up without anything else.
+    hass.states.async_set("sensor.kitchen_temperature", "19")
+    await hass.async_block_till_done()
+    assert coordinator.data.temperatures["kitchen"].value == 19.0
+
+    # Without the sensor the thermostat's own reading counts.
+    hass.states.async_set("sensor.kitchen_temperature", "unavailable")
+    await hass.async_block_till_done()
+    assert coordinator.data.temperatures["kitchen"].value == 21.0

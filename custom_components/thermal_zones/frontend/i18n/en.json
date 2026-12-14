@@ -71,5 +71,17 @@
   "legend_no_sensor": "Window without sensor",
   "legend_warm": "Room temperature {from}–{to} °C",
   "search": "Search …",
-  "no_match": "No match"
+  "no_match": "No match",
+  "tool_radiator": "Radiator",
+  "hint_radiator": "Drag along a wall",
+  "radiator": "Radiator",
+  "thermostat": "Thermostat",
+  "no_thermostat": "No thermostat",
+  "temperature_sensor": "Temperature sensor",
+  "from_area": "As in the area",
+  "add": "Add …",
+  "estimated": "From neighbouring rooms",
+  "legend_radiator": "Radiator",
+  "legend_radiator_heating": "Radiator heating",
+  "legend_estimated": "From neighbouring rooms"
 }

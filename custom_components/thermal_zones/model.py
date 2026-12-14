@@ -32,6 +32,12 @@ ROOM_SCHEMA = probatio.Schema(
             None, probatio.All([_POINT], probatio.Length(min=3))
         ),
         probatio.Optional("svg_id", default=None): probatio.Any(None, _ID),
+        # What the room measures and heats with. Unset, the panel takes what
+        # Home Assistant assigns to the area.
+        probatio.Optional("temperature_entity_id", default=None): probatio.Any(
+            None, _ID
+        ),
+        probatio.Optional("heating_entity_ids", default=[]): [_ID],
     }
 )
 
@@ -58,6 +64,16 @@ OPENING_SCHEMA = probatio.Schema(
     }
 )
 
+RADIATOR_SCHEMA = probatio.Schema(
+    {
+        probatio.Required("id"): _ID,
+        probatio.Required("area_id"): _ID,
+        # The thermostat on it; a radiator without one is only drawn.
+        probatio.Optional("entity_id", default=None): probatio.Any(None, _ID),
+        probatio.Optional("line", default=None): _SEGMENT,
+    }
+)
+
 PLAN_SCHEMA = probatio.Schema(
     {
         probatio.Optional("width", default=1000): probatio.All(
@@ -77,6 +93,7 @@ HOUSE_SCHEMA = probatio.Schema(
         probatio.Optional("rooms", default=[]): [ROOM_SCHEMA],
         probatio.Optional("doors", default=[]): [DOOR_SCHEMA],
         probatio.Optional("openings", default=[]): [OPENING_SCHEMA],
+        probatio.Optional("radiators", default=[]): [RADIATOR_SCHEMA],
     }
 )
 
@@ -88,6 +105,8 @@ class Room:
     area_id: str
     shape: tuple[Point, ...] | None = None
     svg_id: str | None = None
+    temperature_entity_id: str | None = None
+    heating_entity_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +131,16 @@ class Opening:
 
 
 @dataclass(frozen=True, slots=True)
+class Radiator:
+    """A radiator on a wall, with the thermostat that drives it."""
+
+    id: str
+    area_id: str
+    entity_id: str | None = None
+    line: tuple[Point, Point] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Plan:
     """The drawing surface, and an imported SVG when there is one."""
 
@@ -129,6 +158,7 @@ class House:
     rooms: tuple[Room, ...] = ()
     doors: tuple[Door, ...] = ()
     openings: tuple[Opening, ...] = ()
+    radiators: tuple[Radiator, ...] = ()
 
     @property
     def area_ids(self) -> list[str]:
@@ -161,6 +191,8 @@ def house_from_dict(raw: dict[str, Any]) -> House:
             area_id=room["area_id"],
             shape=tuple(_point(p) for p in room["shape"]) if room["shape"] else None,
             svg_id=room["svg_id"],
+            temperature_entity_id=room["temperature_entity_id"],
+            heating_entity_ids=tuple(room["heating_entity_ids"]),
         )
         for room in data["rooms"]
     )
@@ -186,6 +218,15 @@ def house_from_dict(raw: dict[str, Any]) -> House:
         )
         for opening in data["openings"]
     )
+    radiators = tuple(
+        Radiator(
+            id=radiator["id"],
+            area_id=radiator["area_id"],
+            entity_id=radiator["entity_id"],
+            line=_segment(radiator["line"]),
+        )
+        for radiator in data["radiators"]
+    )
     plan = data["plan"]
     return House(
         enabled=data["enabled"],
@@ -193,6 +234,7 @@ def house_from_dict(raw: dict[str, Any]) -> House:
         rooms=rooms,
         doors=doors,
         openings=openings,
+        radiators=radiators,
     )
 
 
@@ -210,7 +252,13 @@ def house_to_dict(house: House) -> dict[str, Any]:
             "svg": house.plan.svg,
         },
         "rooms": [
-            {"area_id": r.area_id, "shape": points(r.shape), "svg_id": r.svg_id}
+            {
+                "area_id": r.area_id,
+                "shape": points(r.shape),
+                "svg_id": r.svg_id,
+                "temperature_entity_id": r.temperature_entity_id,
+                "heating_entity_ids": list(r.heating_entity_ids),
+            }
             for r in house.rooms
         ],
         "doors": [
@@ -231,5 +279,14 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "line": points(o.line),
             }
             for o in house.openings
+        ],
+        "radiators": [
+            {
+                "id": h.id,
+                "area_id": h.area_id,
+                "entity_id": h.entity_id,
+                "line": points(h.line),
+            }
+            for h in house.radiators
         ],
     }

@@ -48,6 +48,14 @@ def result_to_dict(result: Result) -> dict[str, Any]:
             {"kind": str(p.kind), "object_id": p.object_id} for p in result.problems
         ],
         "looks": {key: str(look) for key, look in result.looks.items()},
+        "temperatures": {
+            area: {
+                "value": t.value,
+                "estimated": t.estimated,
+                "heaters": list(t.heaters),
+            }
+            for area, t in result.temperatures.items()
+        },
     }
 
 

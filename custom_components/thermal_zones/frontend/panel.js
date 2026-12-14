@@ -27,6 +27,7 @@ const ICON = {
   polygon: "mdi:vector-polygon",
   door: "mdi:door",
   opening: "mdi:window-open-variant",
+  radiator: "mdi:radiator",
   import: "mdi:file-upload-outline",
   assign: "mdi:gesture-tap",
   cold: "mdi:snowflake",
@@ -127,6 +128,24 @@ function windowSymbol(look, a, b, unit) {
     out += line(a, b, `window-open ${look}`, unit * 0.9, look === "pending" ? `stroke-dasharray="${unit * 1.2} ${unit * 0.8}"` : "");
   } else {
     out += line(a, b, `pane ${look}`, unit * 0.45, `stroke-dasharray="${unit * 1.2} ${unit * 0.8}"`);
+  }
+  return out;
+}
+
+// A radiator: a ribbed panel on the inner side of the wall, glowing while it
+// heats. `side` (1 or -1) points into its room.
+function radiatorSymbol(heating, a, b, unit, side) {
+  const n = normal(a, b);
+  const depth = unit * 1.6, inset = unit * 0.5;
+  const at = (p, k) => [p[0] + n[0] * side * k, p[1] + n[1] * side * k];
+  const [a0, b0, b1, a1] = [at(a, inset), at(b, inset), at(b, inset + depth), at(a, inset + depth)];
+  const len = dist(a, b);
+  const ribs = Math.max(2, Math.round(len / (unit * 1.6)));
+  let out = `<polygon class="radiator ${heating ? "heating" : ""}" points="${[a0, b0, b1, a1].map((q) => q.join(",")).join(" ")}" style="stroke-width:${unit * 0.3}"/>`;
+  for (let i = 1; i < ribs; i++) {
+    const t = i / ribs;
+    const p = [a0[0] + (b0[0] - a0[0]) * t, a0[1] + (b0[1] - a0[1]) * t];
+    out += line(p, at(p, depth), "rib", unit * 0.2);
   }
   return out;
 }
@@ -326,32 +345,28 @@ class ThermalZonesPanel extends HTMLElement {
 
   _objectType(model, id) {
     if (model.rooms.some((r) => r.area_id === id)) return "room";
-    return model.doors.some((d) => d.id === id) ? "door" : "opening";
+    if (model.doors.some((d) => d.id === id)) return "door";
+    return (model.radiators || []).some((h) => h.id === id) ? "radiator" : "opening";
   }
 
   _reason(err) {
     return err?.message || String(err);
   }
 
-  // Temperature and heating of a room. The temperature is the one Home
-  // Assistant shows for the area (its temperature sensor, set in the area's
-  // settings), else what its heating thermostat measures. Nothing is guessed
-  // from other sensors that happen to sit in the room (a fridge, a printer).
-  _climate(areaId) {
-    const heaters = Object.entries(this._hass.states)
-      .filter(([id, st]) => id.startsWith("climate.") && this._entityArea(id) === areaId
-        && (st.attributes.hvac_modes || []).includes("heat"))
-      .map(([, st]) => st);
-    const sensorId = this._hass.areas?.[areaId]?.temperature_entity_id;
-    const sensor = sensorId ? this._hass.states[sensorId] : null;
+  // Temperature and heating of a room, as the backend read it: value,
+  // whether it is an estimate, and the thermostats that heat the room. Only
+  // their live state (heating, target) is looked up here, for display.
+  _roomClimate(areaId) {
+    const t = this._result?.temperatures?.[areaId] || { value: null, estimated: false, heaters: [] };
+    const heaters = t.heaters.map((id) => this._hass.states[id]).filter(Boolean);
     const first = heaters[0] || null;
-    const current = sensor ? Number(sensor.state) : first?.attributes.current_temperature ?? null;
     return {
-      entityId: first?.entity_id || sensor?.entity_id || null,
-      current: Number.isFinite(current) ? current : null,
+      entityId: first?.entity_id || null,
+      current: t.value,
+      estimated: t.estimated,
       target: first?.attributes.temperature ?? null,
       heating: heaters.some((h) => h.attributes.hvac_action === "heating"),
-      unit: sensor?.attributes.unit_of_measurement || "°C",
+      unit: "°C",
     };
   }
 
@@ -367,11 +382,12 @@ class ThermalZonesPanel extends HTMLElement {
     const ids = [
       ...model.doors.map((d) => d.entity_id).filter(Boolean),
       ...model.openings.map((o) => o.entity_id),
+      ...(model.radiators || []).map((h) => h.entity_id).filter(Boolean),
     ];
     const parts = ids.map((id) => `${id}:${this._hass.states[id]?.state}`);
     for (const room of model.rooms) {
-      const c = this._climate(room.area_id);
-      parts.push(`${room.area_id}:${c.current}:${c.target}:${c.heating}:${this._areaName(room.area_id)}`);
+      const c = this._roomClimate(room.area_id);
+      parts.push(`${room.area_id}:${c.target}:${c.heating}:${this._areaName(room.area_id)}`);
     }
     const signature = parts.join("|");
     if (signature !== this._signature) {
@@ -464,13 +480,14 @@ class ThermalZonesPanel extends HTMLElement {
       `<button class="tool ${this._tool === name ? "active" : ""}" data-action="tool" data-tool="${name}" title="${esc(label)}" aria-pressed="${this._tool === name}">
          <ha-icon icon="${icon}"></ha-icon><span>${esc(label)}</span></button>`;
     const imported = !!this._draft.plan.svg;
-    const hint = { room: "hint_room", polygon: "hint_polygon", door: "hint_door", opening: "hint_opening", assign: "hint_assign" }[this._tool];
+    const hint = { room: "hint_room", polygon: "hint_polygon", door: "hint_door", opening: "hint_opening", radiator: "hint_radiator", assign: "hint_assign" }[this._tool];
     return `
       <div class="toolrow">
         ${tool("select", ICON.select, this.tr("tool_select"))}
         ${imported ? tool("assign", ICON.assign, this.tr("tool_assign")) : tool("room", ICON.room, this.tr("tool_room")) + tool("polygon", ICON.polygon, this.tr("tool_polygon"))}
         ${tool("door", ICON.door, this.tr("tool_door"))}
         ${tool("opening", ICON.opening, this.tr("tool_opening"))}
+        ${tool("radiator", ICON.radiator, this.tr("tool_radiator"))}
         <button class="tool" data-action="import" title="${esc(this.tr("tool_import"))}"><ha-icon icon="${ICON.import}"></ha-icon><span>${esc(this.tr("tool_import"))}</span></button>
       </div>
       ${hint ? `<div class="hint">${esc(this.tr(hint))}</div>` : ""}`;
@@ -544,7 +561,7 @@ class ThermalZonesPanel extends HTMLElement {
     for (const room of model.rooms) {
       if (!room.shape) continue;
       const affected = !!st.affected[room.area_id];
-      const climate = this._climate(room.area_id);
+      const climate = this._roomClimate(room.area_id);
       const warm = affected ? 0 : roomWarmth(climate.current, dark);
       // The room with the open window itself: cold comes in here first.
       const isSource = affected && st.affected[room.area_id].areas.length === 1;
@@ -615,6 +632,18 @@ class ThermalZonesPanel extends HTMLElement {
       else if (state === "missing") parts.push(this._badge(m, ICON.problem, "badge warn", unit));
     }
 
+    for (const radiator of model.radiators || []) {
+      if (!radiator.line) continue;
+      const [a, b] = radiator.line;
+      const heater = radiator.entity_id ? this._hass.states[radiator.entity_id] : null;
+      const side = this._insideSide(a, b, radiator.area_id, model);
+      const missing = st.problems.has(radiator.id);
+      const extra = this._isSelected("radiator", radiator.id) ? "selected" : "";
+      parts.push(`<g class="sym ${extra}"><title>${esc(radiator.entity_id ? this._entityName(radiator.entity_id) : this.tr("radiator"))}</title>${radiatorSymbol(heater?.attributes.hvac_action === "heating", a, b, unit, side)}</g>`);
+      parts.push(`<line class="hit" data-type="radiator" data-id="${esc(radiator.id)}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
+      if (missing) parts.push(this._badge(mid(a, b), ICON.problem, "badge warn", unit));
+    }
+
     // Labels last, so nothing covers them.
     for (const room of model.rooms) {
       const center = this._roomCenter(model, room.area_id);
@@ -643,12 +672,12 @@ class ThermalZonesPanel extends HTMLElement {
   }
 
   _label(room, center, st, unit) {
-    const climate = this._climate(room.area_id);
+    const climate = this._roomClimate(room.area_id);
     const affected = !!st.affected[room.area_id];
     const name = this._areaName(room.area_id);
     const font = Math.max(unit * 2.3, 12 * (this._px || 1));
     const w = font * 11, h = font * 4.2;
-    const temp = climate.current !== null ? `${this._num(climate.current)}°` : "";
+    const temp = climate.current !== null ? `${climate.estimated ? "≈ " : ""}${this._num(climate.current)}°` : "";
     // Name and temperature only: the hatching already says "cold coming in",
     // and an icon next to a number reads as a verdict on that number.
     return `<foreignObject class="label-fo" x="${center[0] - w / 2}" y="${center[1] - h / 2}" width="${w}" height="${h}" pointer-events="none">
@@ -739,6 +768,10 @@ class ThermalZonesPanel extends HTMLElement {
     const sel = this._selected;
     if (sel?.type === "room") return this._renderRoomDetails(model, sel.id);
     if (sel?.type === "door" || sel?.type === "opening") return this._renderContactDetails(model, sel);
+    if (sel?.type === "radiator") {
+      const radiator = (model.radiators || []).find((h) => h.id === sel.id);
+      if (radiator) return this._renderRoomDetails(model, radiator.area_id);
+    }
     return this._renderOverview(model);
   }
 
@@ -802,6 +835,9 @@ class ThermalZonesPanel extends HTMLElement {
       ${item(wall(doorSymbol("passage", [12, 18], [36, 18], u)), this.tr("legend_passage"))}
       ${item(wall(doorSymbol("unavailable", [12, 18], [36, 18], u)) + badge(ICON.unavailable, "muted"), this.tr("legend_unavailable"))}
       ${item(wall(windowSymbol("no_sensor", [8, 18], [40, 18], u)), this.tr("legend_no_sensor"))}
+      ${item(wall(radiatorSymbol(false, [10, 18], [38, 18], u, -1)), this.tr("legend_radiator"))}
+      ${item(wall(radiatorSymbol(true, [10, 18], [38, 18], u, -1)), this.tr("legend_radiator_heating"))}
+      ${item(`<text x="24" y="19" text-anchor="middle" class="legend-text">≈ 21°</text>`, this.tr("legend_estimated"))}
     </div>`;
   }
 
@@ -816,7 +852,7 @@ class ThermalZonesPanel extends HTMLElement {
   }
 
   _renderRoomDetails(model, areaId) {
-    const climate = this._climate(areaId);
+    const climate = this._roomClimate(areaId);
     const cause = this._result?.affected?.[areaId];
     let chain = "";
     if (cause) {
@@ -840,7 +876,7 @@ class ThermalZonesPanel extends HTMLElement {
       <div class="status ${cause ? "cold" : "calm"}"><ha-icon icon="${cause ? ICON.cold : ICON.power}"></ha-icon>
         <span>${esc(this.tr(cause ? (cause.doors.length ? "room_reached" : "room_source") : "not_affected"))}</span></div>
       <div class="stats">
-        ${climate.current !== null ? `<div><span class="sub">${esc(this.tr("current"))}</span><span class="big">${this._num(climate.current)} ${esc(unit)}</span></div>` : ""}
+        ${climate.current !== null ? `<div><span class="sub">${esc(this.tr(climate.estimated ? "estimated" : "current"))}</span><span class="big">${climate.estimated ? "≈ " : ""}${this._num(climate.current)} ${esc(unit)}</span></div>` : ""}
       </div>
       ${climate.entityId?.startsWith("climate.") ? `<button class="row" data-action="more-info" data-entity="${esc(climate.entityId)}">
           <ha-icon icon="${ICON.heat}" class="${climate.heating ? "i-heat" : "muted"}"></ha-icon>
@@ -865,6 +901,46 @@ class ThermalZonesPanel extends HTMLElement {
       ${obj.entity_id && state !== "missing" ? `<button class="text" data-action="more-info" data-entity="${esc(obj.entity_id)}">${esc(this._entityName(obj.entity_id))}</button>` : ""}`;
   }
 
+  // Entities to pick from: those of the given rooms first, a configured one
+  // that no longer exists kept as itself, `empty` (if any) on top.
+  _entityOptions(ids, current, areas, empty) {
+    const near = ids.filter((id) => areas.includes(this._entityArea(id)));
+    const ordered = [...near, ...ids.filter((id) => !near.includes(id))];
+    const missing = current && !this._hass.states[current] ? [{ value: current, label: current }] : [];
+    return [...(empty ? [{ value: "", label: empty }] : []), ...missing,
+      ...ordered.map((id) => ({ value: id, label: this._entityName(id) }))];
+  }
+
+  _thermostats() {
+    return Object.keys(this._hass.states).filter((id) => id.startsWith("climate."));
+  }
+
+  // What a room measures and heats with. Left empty, Home Assistant's
+  // assignment of the area applies; it is shown as the placeholder.
+  _roomEntityFields(room, choice) {
+    const areaSensor = this._hass.areas?.[room.area_id]?.temperature_entity_id;
+    const sensors = Object.values(this._hass.states)
+      .filter((st) => st.entity_id.startsWith("sensor.") && st.attributes.device_class === "temperature")
+      .map((st) => st.entity_id);
+    const tempOptions = this._entityOptions(sensors, room.temperature_entity_id, [room.area_id],
+      areaSensor ? `${this.tr("from_area")}: ${this._entityName(areaSensor)}` : this.tr("from_area"));
+    const chosen = room.heating_entity_ids || [];
+    const rows = chosen.map((id) => `<div class="pick"><ha-icon icon="${ICON.radiator}"></ha-icon><span class="grow">${esc(this._hass.states[id] ? this._entityName(id) : id)}</span>
+      <button class="icon" data-action="heater-remove" data-entity="${esc(id)}" title="${esc(this.tr("delete"))}"><ha-icon icon="${ICON.discard}"></ha-icon></button></div>`).join("");
+    const addable = this._entityOptions(this._thermostats(), null, [room.area_id], null).filter((o) => !chosen.includes(o.value));
+    return `<label>${esc(this.tr("temperature_sensor"))}${choice("room-temperature", tempOptions, room.temperature_entity_id || "")}</label>
+      <label>${esc(this.tr("heating_title"))}</label>${rows}
+      ${addable.length ? choice("room-heating-add", [{ value: "", label: chosen.length ? this.tr("add") : this.tr("from_area") }, ...addable], "") : ""}`;
+  }
+
+  // Which side of wall a-b faces into the room, as 1 or -1 along normal().
+  _insideSide(a, b, areaId, model) {
+    const c = this._roomCenter(model, areaId);
+    if (!c) return 1;
+    const m = mid(a, b), n = normal(a, b);
+    return (c[0] - m[0]) * n[0] + (c[1] - m[1]) * n[1] >= 0 ? 1 : -1;
+  }
+
   _renderEditDetails(model) {
     const sel = this._selected;
     // Choices as data; choice() decides how they are offered.
@@ -872,15 +948,9 @@ class ThermalZonesPanel extends HTMLElement {
       ...Object.values(this._hass.areas || {}).sort((a, b) => a.name.localeCompare(b.name))
         .filter((a) => a.area_id === current || !exclude.includes(a.area_id))
         .map((a) => ({ value: a.area_id, label: a.name }))];
-    const sensorOptions = (current, preferArea, allowPassage) => {
-      const contacts = this._contacts();
-      // The contacts of the rooms involved come first.
-      const near = contacts.filter((st) => preferArea.includes(this._entityArea(st.entity_id)));
-      const rest = contacts.filter((st) => !near.includes(st));
-      const missing = current && !this._hass.states[current] ? [{ value: current, label: current }] : [];
-      return [{ value: "", label: this.tr(allowPassage ? "passage" : "no_sensor") }, ...missing,
-        ...[...near, ...rest].map((st) => ({ value: st.entity_id, label: this._entityName(st.entity_id) }))];
-    };
+    // The contacts of the rooms involved come first.
+    const sensorOptions = (current, preferArea, allowPassage) => this._entityOptions(
+      this._contacts().map((st) => st.entity_id), current, preferArea, this.tr(allowPassage ? "passage" : "no_sensor"));
     const choice = (field, options, current) => this._choice(field, options, current);
 
     if (sel?.type === "room" || sel?.type === "shape") {
@@ -888,6 +958,7 @@ class ThermalZonesPanel extends HTMLElement {
       const used = model.rooms.map((r) => r.area_id);
       return `<div class="head"><h2>${esc(this.tr("room"))}</h2></div>
         <label>${esc(this.tr("area"))}${choice("room-area", areaOptions(room?.area_id || "", used), room?.area_id || "")}</label>
+        ${room ? this._roomEntityFields(room, choice) : ""}
         ${room ? `<button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>` : ""}`;
     }
     if (sel?.type === "door") {
@@ -907,6 +978,15 @@ class ThermalZonesPanel extends HTMLElement {
           <label>${esc(this.tr("area"))}${choice("opening-area", areaOptions(opening.area_id), opening.area_id)}</label>
           <label>${esc(this.tr("sensor"))}${choice("opening-sensor", sensorOptions(opening.entity_id, [opening.area_id], false), opening.entity_id || "")}</label>
           <label>${esc(this.tr("delay"))}<span class="inline"><input type="number" min="0" max="${this._maxDelay}" step="5" data-field="opening-delay" value="${opening.delay}"> ${esc(this.tr("seconds"))}</span></label>
+          <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
+      }
+    }
+    if (sel?.type === "radiator") {
+      const radiator = (model.radiators || []).find((h) => h.id === sel.id);
+      if (radiator) {
+        return `<div class="head"><h2>${esc(this.tr("radiator"))}</h2></div>
+          <label>${esc(this.tr("area"))}${choice("radiator-area", areaOptions(radiator.area_id), radiator.area_id)}</label>
+          <label>${esc(this.tr("thermostat"))}${choice("radiator-entity", this._entityOptions(this._thermostats(), radiator.entity_id, [radiator.area_id], this.tr("no_thermostat")), radiator.entity_id || "")}</label>
           <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
       }
     }
@@ -992,7 +1072,7 @@ class ThermalZonesPanel extends HTMLElement {
   _onPointerDown(e) {
     if (!this._editing || e.button !== 0) return;
     const p = this._snap(this._point(e));
-    if (this._tool === "room" || this._tool === "door" || this._tool === "opening") {
+    if (["room", "door", "opening", "radiator"].includes(this._tool)) {
       this._gesture = { start: p, end: p };
       this._svg.setPointerCapture(e.pointerId);
       e.preventDefault();
@@ -1038,6 +1118,10 @@ class ThermalZonesPanel extends HTMLElement {
       const id = uid("door");
       this._change((m) => m.doors.push({ id, areas: [left || "", right || ""], entity_id: null, line: [s, t] }));
       this._selected = { type: "door", id };
+    } else if (this._tool === "radiator") {
+      const id = uid("radiator");
+      this._change((m) => (m.radiators ||= []).push({ id, area_id: left || right || "", entity_id: null, line: [s, t] }));
+      this._selected = { type: "radiator", id };
     } else {
       const id = uid("opening");
       this._change((m) => m.openings.push({ id, area_id: left || right || "", entity_id: "", delay: 0, line: [s, t] }));
@@ -1180,6 +1264,7 @@ class ThermalZonesPanel extends HTMLElement {
           room.area_id = value;
           for (const d of m.doors) d.areas = d.areas.map((a) => (a === old ? value : a));
           for (const o of m.openings) if (o.area_id === old) o.area_id = value;
+          for (const h of m.radiators || []) if (h.area_id === old) h.area_id = value;
         }
       }
       const door = m.doors.find((d) => d.id === sel?.id);
@@ -1189,6 +1274,12 @@ class ThermalZonesPanel extends HTMLElement {
       const opening = m.openings.find((o) => o.id === sel?.id);
       if (field === "opening-area" && opening) opening.area_id = value;
       if (field === "opening-sensor" && opening) opening.entity_id = value;
+      const room = sel?.type === "room" ? m.rooms.find((r) => r.area_id === sel.id) : null;
+      if (field === "room-temperature" && room) room.temperature_entity_id = value || null;
+      if (field === "room-heating-add" && room && value) room.heating_entity_ids = [...(room.heating_entity_ids || []), value];
+      const radiator = (m.radiators || []).find((h) => h.id === sel?.id);
+      if (field === "radiator-area" && radiator) radiator.area_id = value;
+      if (field === "radiator-entity" && radiator) radiator.entity_id = value || null;
       if (field === "opening-delay" && opening) opening.delay = Math.max(0, Math.min(this._maxDelay, parseInt(value, 10) || 0));
     });
     if (field === "room-area") this._selected = { type: "room", id: value };
@@ -1232,11 +1323,12 @@ class ThermalZonesPanel extends HTMLElement {
     // editor with their field marked rather than vanishing.
     const incomplete = draft.rooms.find((r) => !this._hass.areas?.[r.area_id])
       || draft.doors.find((d) => d.areas.some((a) => !a))
-      || draft.openings.find((o) => !o.area_id);
+      || draft.openings.find((o) => !o.area_id)
+      || (draft.radiators || []).find((h) => !h.area_id);
     if (incomplete) {
       this._selected = incomplete.area_id !== undefined && draft.rooms.includes(incomplete)
         ? { type: "room", id: incomplete.area_id }
-        : draft.doors.includes(incomplete) ? { type: "door", id: incomplete.id } : { type: "opening", id: incomplete.id };
+        : { type: this._objectType(draft, incomplete.id), id: incomplete.id };
       this._tool = "select";
       this._render();
       this.shadowRoot.querySelector(".details select")?.focus();
@@ -1312,9 +1404,18 @@ class ThermalZonesPanel extends HTMLElement {
           }
           m.doors = m.doors.filter((d) => d.id !== sel.id);
           m.openings = m.openings.filter((o) => o.id !== sel.id);
+          m.radiators = (m.radiators || []).filter((h) => h.id !== sel.id);
         });
         this._selected = null;
         this._render();
+        break;
+      }
+      case "heater-remove": {
+        const sel = this._selected;
+        this._change((m) => {
+          const room = m.rooms.find((r) => r.area_id === sel?.id);
+          if (room) room.heating_entity_ids = (room.heating_entity_ids || []).filter((id) => id !== el.dataset.entity);
+        });
         break;
       }
       case "select":
@@ -1488,6 +1589,13 @@ g.import .selected { stroke: var(--primary-color) !important; stroke-width: 3px;
 .sym .pane { stroke: var(--tz-wall); }
 .sym .pane.nosensor { stroke-linecap: round; }
 .sym .window-open { stroke: var(--tz-cold); }
+.sym .radiator { fill: color-mix(in srgb, var(--primary-text-color) 8%, var(--card-background-color)); stroke: var(--tz-wall); }
+.sym .radiator.heating { fill: color-mix(in srgb, var(--tz-heat) 55%, var(--card-background-color)); stroke: var(--tz-heat); }
+.sym .rib { stroke: var(--tz-wall); stroke-linecap: butt; }
+.sym.selected .radiator, .sym.selected .rib { stroke: var(--tz-select); }
+.legend-text { font-size: 15px; fill: var(--primary-text-color); }
+.pick { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.pick > ha-icon { color: var(--secondary-text-color); }
 .sym.cold .leaf, .sym.cold .swing { stroke: var(--tz-cold-ink); }
 .sym.cold .swing { fill: color-mix(in srgb, var(--tz-cold) 14%, transparent); }
 .sym.selected .leaf, .sym.selected .pane, .sym.selected .jamb { stroke: var(--tz-select); }

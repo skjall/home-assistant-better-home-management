@@ -12,6 +12,8 @@ from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     EventStateChangedData,
     async_track_point_in_utc_time,
@@ -22,9 +24,9 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, STORAGE_KEY, STORAGE_VERSION
-from .model import House, house_from_dict, house_to_dict
+from .model import House, Room, house_from_dict, house_to_dict
 from .svg import clean_or_raise
-from .zones import Contact, ContactState, Result, calculate
+from .zones import Contact, ContactState, Reading, Result, calculate
 
 if TYPE_CHECKING:
     from . import ThermalZonesConfigEntry
@@ -49,6 +51,9 @@ class ThermalZonesCoordinator(DataUpdateCoordinator[Result]):
         self.house = House()
         self._unsub_contacts: CALLBACK_TYPE | None = None
         self._unsub_timer: CALLBACK_TYPE | None = None
+        # Contacts plus the sensors and thermostats the rooms are read from.
+        self._watched: frozenset[str] = frozenset()
+        self._measured: frozenset[str] = frozenset()
 
     async def async_load(self) -> None:
         """Read the stored house.
@@ -68,19 +73,29 @@ class ThermalZonesCoordinator(DataUpdateCoordinator[Result]):
     def async_start(self) -> None:
         """Watch the contacts and areas; call after the platforms are set up."""
         self._watch()
+        # Areas and entities moving between them change what a room measures.
         self.config_entry.async_on_unload(
             self.hass.bus.async_listen(
                 ar.EVENT_AREA_REGISTRY_UPDATED, self._async_recalculate
+            )
+        )
+        self.config_entry.async_on_unload(
+            self.hass.bus.async_listen(
+                er.EVENT_ENTITY_REGISTRY_UPDATED, self._async_recalculate
             )
         )
         self.config_entry.async_on_unload(self._stop)
 
     @callback
     def _watch(self) -> None:
+        watched = frozenset(self.house.watched_entities) | self._measured
+        if self._unsub_contacts and watched == self._watched:
+            return
         if self._unsub_contacts:
             self._unsub_contacts()
+        self._watched = watched
         self._unsub_contacts = async_track_state_change_event(
-            self.hass, sorted(self.house.watched_entities), self._async_recalculate
+            self.hass, sorted(watched), self._async_recalculate
         )
 
     @callback
@@ -110,9 +125,75 @@ class ThermalZonesCoordinator(DataUpdateCoordinator[Result]):
 
     def _calculate(self) -> Result:
         known = {area.id for area in ar.async_get(self.hass).async_list_areas()}
-        result = calculate(self.house, self._contact, known, dt_util.utcnow())
+        readings = {room.area_id: self._reading(room) for room in self.house.rooms}
+        result = calculate(self.house, self._contact, known, dt_util.utcnow(), readings)
+        self._measured = frozenset(
+            e for r in readings.values() for e in (*r.heaters, *r.sources)
+        )
+        if self._unsub_contacts:
+            self._watch()
         self._schedule(result.next_check)
         return result
+
+    def _area_of(self, entity_id: str) -> str | None:
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry is None:
+            return None
+        if entry.area_id:
+            return entry.area_id
+        device = dr.async_get(self.hass).async_get(entry.device_id or "")
+        return device.area_id if device else None
+
+    def _reading(self, room: Room) -> Reading:
+        """Read what a room measures and heats with.
+
+        What the room names on the plan comes first, else what Home Assistant
+        assigns to the area: its temperature sensor, its heating thermostats.
+        Thermostats of radiators drawn in the room always count. Nothing is
+        guessed from other sensors that happen to sit in the room.
+        """
+        states = self.hass.states
+        placed = [
+            h for h in self.house.radiators if h.area_id == room.area_id and h.entity_id
+        ]
+        missing = [h.id for h in placed if states.get(h.entity_id or "") is None]
+        if any(
+            e and states.get(e) is None
+            for e in (room.temperature_entity_id, *room.heating_entity_ids)
+        ):
+            missing.append(room.area_id)
+        if room.heating_entity_ids:
+            heaters = list(room.heating_entity_ids)
+        else:
+            heaters = [
+                s.entity_id
+                for s in states.async_all("climate")
+                if "heat" in (s.attributes.get("hvac_modes") or [])
+                and self._area_of(s.entity_id) == room.area_id
+            ]
+        heaters += [
+            h.entity_id for h in placed if h.entity_id and h.entity_id not in heaters
+        ]
+        found = [s for h in dict.fromkeys(heaters) if h and (s := states.get(h))]
+        area = ar.async_get(self.hass).async_get_area(room.area_id)
+        sensor = room.temperature_entity_id or (
+            area.temperature_entity_id if area else None
+        )
+        sensor_state = states.get(sensor) if sensor else None
+        value = _number(sensor_state.state) if sensor_state else None
+        if value is None:
+            measured = [
+                v
+                for h in found
+                if (v := _number(h.attributes.get("current_temperature"))) is not None
+            ]
+            value = sum(measured) / len(measured) if measured else None
+        return Reading(
+            value=value,
+            heaters=tuple(h.entity_id for h in found),
+            missing=tuple(missing),
+            sources=(sensor,) if sensor else (),
+        )
 
     def _schedule(self, when: datetime | None) -> None:
         if self._unsub_timer:
@@ -158,3 +239,11 @@ class ThermalZonesCoordinator(DataUpdateCoordinator[Result]):
         else:
             self._watch()
             self._async_recalculate()
+
+
+def _number(raw: Any) -> float | None:
+    try:
+        value = float(raw)
+    except TypeError, ValueError:
+        return None
+    return value if value == value and abs(value) != float("inf") else None

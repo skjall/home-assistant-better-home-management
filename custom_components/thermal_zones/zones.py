@@ -1,6 +1,7 @@
 """Which rooms the cold reaches.
 
-Pure: no Home Assistant objects, only the house and what the contacts say.
+Pure: no Home Assistant objects, only the house, what the contacts say and
+what each room measures.
 That keeps the one rule the heating depends on testable without a running
 instance, and makes the panel and the entities read the same result.
 
@@ -8,12 +9,16 @@ The rule: every opening that is open (and has been for its delay) cools its
 room. From there the cold spreads through every door that is open - a door
 without a contact counts as open - into the next room, and on, until no open
 door leads anywhere new.
+
+Temperatures: a room shows what it measures. A room that measures nothing
+takes the mean of the rooms it opens into (open door or passage), round by
+round, and is marked as an estimate.
 """
 
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -70,6 +75,30 @@ class Problem:
 
 
 @dataclass(frozen=True, slots=True)
+class Reading:
+    """What a room measures, as the coordinator read it from Home Assistant.
+
+    `heaters` are the thermostats that heat the room; `missing` the ids of the
+    room or its radiators whose configured entity does not exist.
+    """
+
+    value: float | None = None
+    heaters: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    # The temperature sensor read, if any.
+    sources: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Temperature:
+    """A room's temperature as shown, measured or estimated."""
+
+    value: float | None
+    estimated: bool
+    heaters: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Cause:
     """How the cold got into a room.
 
@@ -94,6 +123,7 @@ class Result:
     problems: tuple[Problem, ...] = ()
     # Every door and opening by id, as the rule saw it.
     looks: dict[str, Look] = field(default_factory=dict)
+    temperatures: dict[str, Temperature] = field(default_factory=dict)
 
     @property
     def next_check(self) -> datetime | None:
@@ -106,6 +136,7 @@ def calculate(
     contact: Callable[[str], Contact | None],
     known_areas: set[str],
     now: datetime,
+    readings: Mapping[str, Reading] | None = None,
 ) -> Result:
     """Work out which rooms the cold reaches right now."""
     problems: list[Problem] = []
@@ -115,6 +146,9 @@ def calculate(
     for room in house.rooms:
         if room.area_id not in known_areas:
             problems.append(Problem(ProblemKind.UNKNOWN_AREA, room.area_id))
+    readings = readings or {}
+    for reading in readings.values():
+        problems.extend(Problem(ProblemKind.MISSING_ENTITY, i) for i in reading.missing)
 
     def is_open(object_id: str, entity_id: str) -> Contact | None:
         found = contact(entity_id)
@@ -130,6 +164,8 @@ def calculate(
 
     # Doors: which pairs of rooms the cold can pass between.
     neighbours: dict[str, list[tuple[str, str]]] = {}
+    # Every open door and passage, also while the rule is switched off: the
+    # temperature estimate needs them either way.
     for door in house.doors:
         if any(area not in on_plan for area in door.areas):
             problems.append(Problem(ProblemKind.AREA_NOT_ON_PLAN, door.id))
@@ -179,8 +215,37 @@ def calculate(
 
     return Result(
         enabled=house.enabled,
+        temperatures=_temperatures(house, readings, neighbours),
         affected=affected if house.enabled else {},
         pending=pending if house.enabled else {},
         problems=tuple(problems),
         looks=looks,
     )
+
+
+def _temperatures(
+    house: House,
+    readings: Mapping[str, Reading],
+    neighbours: dict[str, list[tuple[str, str]]],
+) -> dict[str, Temperature]:
+    """Measured where measured; elsewhere the mean of the open neighbours."""
+    out = {
+        room.area_id: Temperature(
+            readings.get(room.area_id, Reading()).value,
+            False,
+            readings.get(room.area_id, Reading()).heaters,
+        )
+        for room in house.rooms
+    }
+    changed = True
+    while changed:
+        changed = False
+        known = {a: t.value for a, t in out.items() if t.value is not None}
+        for area, temp in out.items():
+            if temp.value is not None:
+                continue
+            near = [known[n] for n, _ in neighbours.get(area, []) if n in known]
+            if near:
+                out[area] = Temperature(sum(near) / len(near), True, temp.heaters)
+                changed = True
+    return out

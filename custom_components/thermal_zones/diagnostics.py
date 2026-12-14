@@ -35,11 +35,20 @@ def _anonymise(value: Any, alias: _Pseudonyms) -> Any:
         for key, item in value.items():
             if key in ("svg", "shape", "line"):
                 out[key] = None if item is None else "**REDACTED**"
-            elif key in ("area_id", "entity_id", "source", "object_id", "id"):
+            elif key in (
+                "area_id",
+                "entity_id",
+                "temperature_entity_id",
+                "source",
+                "object_id",
+                "id",
+            ):
                 out[key] = alias(item)
-            elif key in ("areas", "doors") and all(isinstance(i, str) for i in item):
+            elif key in ("areas", "doors", "heating_entity_ids", "heaters") and all(
+                isinstance(i, str) for i in item
+            ):
                 out[key] = [alias(i) for i in item]
-            elif key in ("affected", "pending", "looks"):
+            elif key in ("affected", "pending", "looks", "temperatures"):
                 out[key] = {alias(k): _anonymise(v, alias) for k, v in item.items()}
             else:
                 out[key] = _anonymise(item, alias)
