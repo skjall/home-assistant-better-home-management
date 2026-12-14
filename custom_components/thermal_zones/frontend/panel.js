@@ -834,6 +834,13 @@ class ThermalZonesPanel extends HTMLElement {
     // Drafting previews
     if (this._gesture?.preview) parts.push(this._gesture.preview);
     if (this._gesture?.dims) parts.push(this._gesture.dims);
+    // The selected object shows its sizes the whole time it is being edited,
+    // not only while it is dragged: what is typed in the details is seen here.
+    else if (this._editing && this._tool === "select" && this._selected) {
+      const obj = this._objectOf(model, this._selected);
+      if (obj?.line) parts.push(this._dimsForSegment(obj.line, model));
+      else if (obj?.shape) parts.push(this._dimsForRoom(obj.shape, model));
+    }
     if (this._polygon?.length) {
       const pts = this._polygon.map((p) => p.join(",")).join(" ");
       parts.push(`<polyline class="preview" points="${pts}"/>`);
