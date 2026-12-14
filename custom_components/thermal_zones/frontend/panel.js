@@ -1156,12 +1156,13 @@ class ThermalZonesPanel extends HTMLElement {
     return [this._wallHalf(prev, room, model, nearCorner(prev, wall[0])), this._wallHalf(next, room, model, nearCorner(next, wall[1]))];
   }
 
-  // Every wall of a room with doors or windows in it, as one chain inside
-  // the room: face, each door and window, face.
+  // Every wall of a room with doors, windows or radiators on it, as one
+  // chain inside the room: face, each of them, face.
   _dimsForRoomWalls(room, model) {
     if (!this._hasScale() || !room.shape) return "";
     const tol = planUnit(model) * 0.8;
-    const lines = [...model.doors.filter((d) => d.areas.includes(room.area_id)), ...model.openings.filter((o) => o.area_id === room.area_id)]
+    const lines = [...model.doors.filter((d) => d.areas.includes(room.area_id)), ...model.openings.filter((o) => o.area_id === room.area_id),
+      ...(model.radiators || []).filter((h) => h.area_id === room.area_id)]
       .map((o) => o.line).filter(Boolean);
     let out = "";
     for (const wall of edges(room.shape)) {
