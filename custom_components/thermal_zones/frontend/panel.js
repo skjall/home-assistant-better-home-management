@@ -101,8 +101,8 @@ function doorSymbol(state, a, b, unit, wall = 0, flipped = false) {
   const n = normal(a, b).map((v) => (flipped ? -v : v));
   let out = frame(a, b, unit, wall);
   if (state === "closed") {
-    // Closed: the leaf fills the gap, a little heavier than the wall.
-    out += line(a, b, "leaf", unit * 1.0);
+    // Closed: the leaf lies in the gap, as thin as when it stands open.
+    out += line(a, b, "leaf", unit * 0.5);
   } else if (state === "open") {
     // The leaf swung open by 90 degrees from the hinge at a, with its arc.
     const tip = [a[0] + n[0] * width, a[1] + n[1] * width];
