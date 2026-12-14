@@ -1,0 +1,235 @@
+"""The house as the user drew it: rooms, the doors between them, the openings.
+
+One structure carries both the topology the calculation needs and the
+geometry the panel draws, so the two cannot disagree: a door is a segment on
+the plan *and* the connection between two areas.
+
+The panel sends the whole structure back on save; it is validated here, on the
+way in, and again when it is loaded, so a hand-edited or older store cannot
+smuggle in a shape the calculation does not expect.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import probatio
+
+from .const import MAX_DELAY_SECONDS
+
+type Point = tuple[float, float]
+
+_POINT = probatio.All([probatio.Coerce(float)], probatio.Length(min=2, max=2))
+_SEGMENT = probatio.Any(None, probatio.All([_POINT], probatio.Length(min=2, max=2)))
+_ID = probatio.All(str, probatio.Length(min=1, max=64))
+
+ROOM_SCHEMA = probatio.Schema(
+    {
+        probatio.Required("area_id"): _ID,
+        # A drawn room is a polygon; an imported plan points at its own shape.
+        probatio.Optional("shape", default=None): probatio.Any(
+            None, probatio.All([_POINT], probatio.Length(min=3))
+        ),
+        probatio.Optional("svg_id", default=None): probatio.Any(None, _ID),
+    }
+)
+
+DOOR_SCHEMA = probatio.Schema(
+    {
+        probatio.Required("id"): _ID,
+        probatio.Required("areas"): probatio.All([_ID], probatio.Length(min=2, max=2)),
+        # None is a passage without a contact: it is always open.
+        probatio.Optional("entity_id", default=None): probatio.Any(None, _ID),
+        probatio.Optional("line", default=None): _SEGMENT,
+    }
+)
+
+OPENING_SCHEMA = probatio.Schema(
+    {
+        probatio.Required("id"): _ID,
+        probatio.Required("area_id"): _ID,
+        # A window without a contact is drawn, but never lets cold in.
+        probatio.Optional("entity_id", default=None): probatio.Any(None, _ID),
+        probatio.Optional("delay", default=0): probatio.All(
+            probatio.Coerce(int), probatio.Range(min=0, max=MAX_DELAY_SECONDS)
+        ),
+        probatio.Optional("line", default=None): _SEGMENT,
+    }
+)
+
+PLAN_SCHEMA = probatio.Schema(
+    {
+        probatio.Optional("width", default=1000): probatio.All(
+            probatio.Coerce(float), probatio.Range(min=1)
+        ),
+        probatio.Optional("height", default=700): probatio.All(
+            probatio.Coerce(float), probatio.Range(min=1)
+        ),
+        probatio.Optional("svg", default=None): probatio.Any(None, str),
+    }
+)
+
+HOUSE_SCHEMA = probatio.Schema(
+    {
+        probatio.Optional("enabled", default=True): bool,
+        probatio.Optional("plan", default={}): PLAN_SCHEMA,
+        probatio.Optional("rooms", default=[]): [ROOM_SCHEMA],
+        probatio.Optional("doors", default=[]): [DOOR_SCHEMA],
+        probatio.Optional("openings", default=[]): [OPENING_SCHEMA],
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Room:
+    """An area of Home Assistant, placed on the plan."""
+
+    area_id: str
+    shape: tuple[Point, ...] | None = None
+    svg_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Door:
+    """A connection between two rooms, with or without a contact."""
+
+    id: str
+    areas: tuple[str, str]
+    entity_id: str | None = None
+    line: tuple[Point, Point] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Opening:
+    """A window or exterior door: where cold comes in."""
+
+    id: str
+    area_id: str
+    entity_id: str | None = None
+    delay: int = 0
+    line: tuple[Point, Point] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    """The drawing surface, and an imported SVG when there is one."""
+
+    width: float = 1000
+    height: float = 700
+    svg: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class House:
+    """Everything the user configured."""
+
+    enabled: bool = True
+    plan: Plan = field(default_factory=Plan)
+    rooms: tuple[Room, ...] = ()
+    doors: tuple[Door, ...] = ()
+    openings: tuple[Opening, ...] = ()
+
+    @property
+    def area_ids(self) -> list[str]:
+        """Every area that is on the plan, in the order it was added."""
+        return [room.area_id for room in self.rooms]
+
+    @property
+    def watched_entities(self) -> set[str]:
+        """Every contact whose state changes the result."""
+        doors = {door.entity_id for door in self.doors if door.entity_id}
+        return doors | {o.entity_id for o in self.openings if o.entity_id}
+
+
+def _point(raw: list[float]) -> Point:
+    return (raw[0], raw[1])
+
+
+def _segment(raw: list[list[float]] | None) -> tuple[Point, Point] | None:
+    return None if raw is None else (_point(raw[0]), _point(raw[1]))
+
+
+def house_from_dict(raw: dict[str, Any]) -> House:
+    """Validate a stored or submitted house and build it.
+
+    Raises probatio.Invalid for anything that does not fit the schema.
+    """
+    data = HOUSE_SCHEMA(raw)
+    rooms = tuple(
+        Room(
+            area_id=room["area_id"],
+            shape=tuple(_point(p) for p in room["shape"]) if room["shape"] else None,
+            svg_id=room["svg_id"],
+        )
+        for room in data["rooms"]
+    )
+    area_ids = [room.area_id for room in rooms]
+    if len(set(area_ids)) != len(area_ids):
+        raise probatio.Invalid("an area is placed twice", path=["rooms"])
+    doors = tuple(
+        Door(
+            id=door["id"],
+            areas=(door["areas"][0], door["areas"][1]),
+            entity_id=door["entity_id"],
+            line=_segment(door["line"]),
+        )
+        for door in data["doors"]
+    )
+    openings = tuple(
+        Opening(
+            id=opening["id"],
+            area_id=opening["area_id"],
+            entity_id=opening["entity_id"],
+            delay=opening["delay"],
+            line=_segment(opening["line"]),
+        )
+        for opening in data["openings"]
+    )
+    plan = data["plan"]
+    return House(
+        enabled=data["enabled"],
+        plan=Plan(width=plan["width"], height=plan["height"], svg=plan["svg"]),
+        rooms=rooms,
+        doors=doors,
+        openings=openings,
+    )
+
+
+def house_to_dict(house: House) -> dict[str, Any]:
+    """Turn a house back into the JSON the store and the panel use."""
+
+    def points(seq: tuple[Point, ...] | None) -> list[list[float]] | None:
+        return None if seq is None else [list(p) for p in seq]
+
+    return {
+        "enabled": house.enabled,
+        "plan": {
+            "width": house.plan.width,
+            "height": house.plan.height,
+            "svg": house.plan.svg,
+        },
+        "rooms": [
+            {"area_id": r.area_id, "shape": points(r.shape), "svg_id": r.svg_id}
+            for r in house.rooms
+        ],
+        "doors": [
+            {
+                "id": d.id,
+                "areas": list(d.areas),
+                "entity_id": d.entity_id,
+                "line": points(d.line),
+            }
+            for d in house.doors
+        ],
+        "openings": [
+            {
+                "id": o.id,
+                "area_id": o.area_id,
+                "entity_id": o.entity_id,
+                "delay": o.delay,
+                "line": points(o.line),
+            }
+            for o in house.openings
+        ],
+    }

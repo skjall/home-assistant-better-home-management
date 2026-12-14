@@ -1,0 +1,1390 @@
+// Thermal Zones panel: the floor plan, live, and the editor for it.
+//
+// Plain web component, no build step: Home Assistant loads this file as a
+// module, and nothing between the repository and the browser can drift.
+//
+// Visual language (see README, "How the plan shows it"):
+// - The normal state is grey. Colour marks only what deviates: an opening
+//   letting cold in, a room the cold reaches, a contact that cannot report.
+// - Colour never carries a state alone. Affected rooms are hatched, open
+//   openings are thick and carry an icon, unavailable contacts are dashed.
+// - The way the cold takes is drawn as arrows across the doors it passes.
+
+const GRID = 10;
+const SNAP = 12;
+const DOOR_PROBE = 18;
+const CONTACT_CLASSES = new Set(["door", "window", "opening", "garage_door"]);
+
+const ICON = {
+  menu: "mdi:menu",
+  edit: "mdi:pencil",
+  done: "mdi:check",
+  undo: "mdi:undo",
+  redo: "mdi:redo",
+  discard: "mdi:close",
+  select: "mdi:cursor-default-outline",
+  room: "mdi:vector-square",
+  polygon: "mdi:vector-polygon",
+  door: "mdi:door",
+  opening: "mdi:window-open-variant",
+  import: "mdi:file-upload-outline",
+  assign: "mdi:gesture-tap",
+  cold: "mdi:snowflake",
+  source: "mdi:window-open-variant",
+  pending: "mdi:timer-sand",
+  unavailable: "mdi:help-circle-outline",
+  problem: "mdi:alert-outline",
+  heat: "mdi:fire",
+  delete: "mdi:delete-outline",
+  power: "mdi:home-thermometer",
+  off: "mdi:home-off-outline",
+  passage: "mdi:door-open",
+  chevron: "mdi:chevron-right",
+};
+
+// --- geometry ---------------------------------------------------------------
+
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+
+function centroid(poly) {
+  let x = 0, y = 0, area = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x0, y0] = poly[i];
+    const [x1, y1] = poly[(i + 1) % poly.length];
+    const f = x0 * y1 - x1 * y0;
+    area += f;
+    x += (x0 + x1) * f;
+    y += (y0 + y1) * f;
+  }
+  if (Math.abs(area) < 1e-6) {
+    const n = poly.length;
+    return [poly.reduce((s, p) => s + p[0], 0) / n, poly.reduce((s, p) => s + p[1], 0) / n];
+  }
+  return [x / (3 * area), y / (3 * area)];
+}
+
+function project(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len)) : 0;
+  return [a[0] + t * dx, a[1] + t * dy];
+}
+
+function normal(a, b) {
+  const len = dist(a, b) || 1;
+  return [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
+}
+
+// Plan symbols, drawn the way floor plans draw them: a gap in the wall with
+// jambs at both ends, and in it a door leaf or a window. Sizes follow the
+// plan's unit, so a symbol looks the same on any plan size.
+const line = (a, b, cls, w, extra = "") =>
+  `<line class="${cls}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" style="stroke-width:${w}" ${extra}/>`;
+
+function frame(a, b, unit) {
+  const n = normal(a, b);
+  const j = unit * 0.9;
+  const jamb = (p) => line([p[0] + n[0] * j, p[1] + n[1] * j], [p[0] - n[0] * j, p[1] - n[1] * j], "jamb", unit * 0.45);
+  return line(a, b, "gap", unit * 0.75) + jamb(a) + jamb(b);
+}
+
+function doorSymbol(state, a, b, unit) {
+  const width = dist(a, b);
+  const n = normal(a, b);
+  let out = frame(a, b, unit);
+  if (state === "closed") {
+    // Closed: the leaf fills the gap, a little heavier than the wall.
+    out += line(a, b, "leaf", unit * 0.9);
+  } else if (state === "open") {
+    // The leaf swung open by 90 degrees from the hinge at a, with its arc.
+    const tip = [a[0] + n[0] * width, a[1] + n[1] * width];
+    out += line(a, tip, "leaf", unit * 0.5);
+    out += `<path class="swing" d="M${tip[0]},${tip[1]} A${width},${width} 0 0 ${n[0] * (b[1] - a[1]) - n[1] * (b[0] - a[0]) > 0 ? 1 : 0} ${b[0]},${b[1]}" style="stroke-width:${unit * 0.25}"/>`;
+  } else if (state === "passage") {
+    out += line(a, b, "passage", unit * 0.5, `stroke-dasharray="0 ${unit * 1.3}"`);
+  } else {
+    out += line(a, b, `leaf ${state}`, unit * 0.45, `stroke-dasharray="${unit * 1.2} ${unit * 0.8}"`);
+  }
+  return out;
+}
+
+function windowSymbol(look, a, b, unit) {
+  const n = normal(a, b);
+  const o = unit * 0.35;
+  const shift = (p, k) => [p[0] + n[0] * o * k, p[1] + n[1] * o * k];
+  let out = frame(a, b, unit);
+  if (look === "closed") {
+    out += line(shift(a, 1), shift(b, 1), "pane", unit * 0.25) + line(shift(a, -1), shift(b, -1), "pane", unit * 0.25);
+  } else if (look === "no_sensor") {
+    // Dotted like a passage: drawn where it is, no sensor behind it.
+    const dots = `stroke-dasharray="0 ${unit * 1.3}"`;
+    out += line(shift(a, 1), shift(b, 1), "pane nosensor", unit * 0.4, dots) + line(shift(a, -1), shift(b, -1), "pane nosensor", unit * 0.4, dots);
+  } else if (look === "source") {
+    out += line(a, b, "window-open source", unit * 1.6);
+  } else if (look === "open" || look === "pending") {
+    out += line(a, b, `window-open ${look}`, unit * 0.9, look === "pending" ? `stroke-dasharray="${unit * 1.2} ${unit * 0.8}"` : "");
+  } else {
+    out += line(a, b, `pane ${look}`, unit * 0.45, `stroke-dasharray="${unit * 1.2} ${unit * 0.8}"`);
+  }
+  return out;
+}
+
+// How each look of a door or opening reads in the details: icon, tone of
+// the status line, and its label key. The look itself comes from the backend.
+const CONTACT_LOOK = {
+  open: { icon: { door: ICON.door, opening: ICON.opening }, tone: { door: "calm", opening: "cold" }, label: "open" },
+  closed: { icon: { door: ICON.door, opening: ICON.opening }, tone: { door: "calm", opening: "calm" }, label: "closed" },
+  passage: { icon: { door: ICON.passage, opening: ICON.passage }, tone: { door: "calm", opening: "calm" }, label: "always_open" },
+  no_sensor: { icon: { door: ICON.opening, opening: ICON.opening }, tone: { door: "muted", opening: "muted" }, label: "no_sensor" },
+  unavailable: { icon: { door: ICON.unavailable, opening: ICON.unavailable }, tone: { door: "muted", opening: "muted" }, label: "problem_unavailable" },
+  missing: { icon: { door: ICON.problem, opening: ICON.problem }, tone: { door: "warn", opening: "warn" }, label: "problem_missing_entity" },
+};
+
+// One plan unit: a hundredth of the plan's longer side. Every size on the
+// plan is a multiple of it, so symbols look alike on any plan.
+const planUnit = (model) => Math.max(model.plan.width, model.plan.height) / 100;
+
+const uid = (prefix) => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+const clone = (v) => JSON.parse(JSON.stringify(v));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// --- the element ------------------------------------------------------------
+
+class ThermalZonesPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._house = null;
+    this._draft = null;
+    this._result = null;
+    this._t = {};
+    this._selected = null;
+    this._tool = "select";
+    this._undo = [];
+    this._redo = [];
+    this._gesture = null;
+    this._polygon = null;
+    this._signature = "";
+    this._built = false;
+  }
+
+  // Home Assistant sets these. hass changes on every state change anywhere,
+  // so rendering waits until something the plan shows has changed.
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first) this._init();
+    else this._maybeRender();
+  }
+  get hass() { return this._hass; }
+  set narrow(v) { this._narrow = v; this.toggleAttribute("narrow", !!v); if (this._built) this._render(); }
+  set panel(p) { this._panel = p; }
+
+  connectedCallback() {
+    if (this._hass && !this._unsubscribe && this._house) this._subscribe();
+  }
+
+  disconnectedCallback() {
+    if (this._unsubscribe) {
+      this._unsubscribe.then((unsub) => unsub()).catch(() => {});
+      this._unsubscribe = null;
+    }
+  }
+
+  async _init() {
+    const lang = (this._hass.locale?.language || this._hass.language || "en").split("-")[0];
+    const base = this._panel?.config?.static || "/thermal_zones_static";
+    const version = this._panel?.config?.version || "";
+    for (const candidate of [lang, "en"]) {
+      try {
+        const res = await fetch(`${base}/i18n/${candidate}.json?v=${version}`);
+        if (res.ok) { this._t = await res.json(); break; }
+      } catch (_) { /* try the next language */ }
+    }
+    this._build();
+    try {
+      this._house = await this._hass.callWS({ type: "thermal_zones/get" });
+    } catch (err) {
+      this._fatal = err.message || String(err);
+    }
+    this._subscribe();
+    this._render();
+  }
+
+  _subscribe() {
+    this._unsubscribe = this._hass.connection.subscribeMessage(
+      (result) => { this._result = result; this._render(); },
+      { type: "thermal_zones/subscribe" },
+    );
+    this._unsubscribe.catch((err) => { this._fatal = err.message || String(err); this._render(); });
+  }
+
+  tr(key, vars = {}) {
+    let s = this._t[key] ?? key;
+    for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, v);
+    return s;
+  }
+
+  _num(value) {
+    const lang = this._hass.locale?.language || this._hass.language || "en";
+    return new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+  }
+
+  get _maxDelay() { return this._panel?.config?.max_delay ?? 0; }
+
+  get _isAdmin() { return !!this._hass?.user?.is_admin; }
+  get _editing() { return this._draft !== null; }
+  get _model() { return this._draft || this._house; }
+
+  // --- Home Assistant lookups ---------------------------------------------
+
+  _areaName(areaId) {
+    return this._hass.areas?.[areaId]?.name || areaId;
+  }
+
+  _entityArea(entityId) {
+    const entry = this._hass.entities?.[entityId];
+    if (!entry) return null;
+    return entry.area_id || this._hass.devices?.[entry.device_id]?.area_id || null;
+  }
+
+  // A contact is named after its device ("Küche Fenster"), not its entity
+  // ("Küche Fenster Zustand"): the device is what hangs on the wall.
+  _entityName(entityId) {
+    if (!entityId) return "";
+    const deviceId = this._hass.entities?.[entityId]?.device_id;
+    const device = deviceId ? this._hass.devices?.[deviceId] : null;
+    if (device) return device.name_by_user || device.name;
+    return this._hass.states[entityId]?.attributes?.friendly_name || entityId;
+  }
+
+  // How the backend saw a door or opening. While editing, a new object has
+  // no verdict yet; it shows as what it will be once a contact reports.
+  _look(id, entityId) {
+    return this._result?.looks?.[id] ?? (entityId ? "closed" : "passage");
+  }
+
+  _openingName(opening) {
+    return opening.entity_id ? this._entityName(opening.entity_id) : `${this._areaName(opening.area_id)} – ${this.tr("no_sensor")}`;
+  }
+
+  _objectType(model, id) {
+    if (model.rooms.some((r) => r.area_id === id)) return "room";
+    return model.doors.some((d) => d.id === id) ? "door" : "opening";
+  }
+
+  _reason(err) {
+    return err?.message || String(err);
+  }
+
+  // Temperature and heating of a room. The temperature is the one Home
+  // Assistant shows for the area (its temperature sensor, set in the area's
+  // settings), else what its heating thermostat measures. Nothing is guessed
+  // from other sensors that happen to sit in the room (a fridge, a printer).
+  _climate(areaId) {
+    const heaters = Object.entries(this._hass.states)
+      .filter(([id, st]) => id.startsWith("climate.") && this._entityArea(id) === areaId
+        && (st.attributes.hvac_modes || []).includes("heat"))
+      .map(([, st]) => st);
+    const sensorId = this._hass.areas?.[areaId]?.temperature_entity_id;
+    const sensor = sensorId ? this._hass.states[sensorId] : null;
+    const first = heaters[0] || null;
+    const current = sensor ? Number(sensor.state) : first?.attributes.current_temperature ?? null;
+    return {
+      entityId: first?.entity_id || sensor?.entity_id || null,
+      current: Number.isFinite(current) ? current : null,
+      target: first?.attributes.temperature ?? null,
+      heating: heaters.some((h) => h.attributes.hvac_action === "heating"),
+      unit: sensor?.attributes.unit_of_measurement || "°C",
+    };
+  }
+
+  _contacts() {
+    return Object.values(this._hass.states)
+      .filter((s) => s.entity_id.startsWith("binary_sensor.") && CONTACT_CLASSES.has(s.attributes.device_class))
+      .sort((a, b) => this._entityName(a.entity_id).localeCompare(this._entityName(b.entity_id)));
+  }
+
+  _maybeRender() {
+    const model = this._model;
+    if (!model) return;
+    const ids = [
+      ...model.doors.map((d) => d.entity_id).filter(Boolean),
+      ...model.openings.map((o) => o.entity_id),
+    ];
+    const parts = ids.map((id) => `${id}:${this._hass.states[id]?.state}`);
+    for (const room of model.rooms) {
+      const c = this._climate(room.area_id);
+      parts.push(`${room.area_id}:${c.current}:${c.target}:${c.heating}:${this._areaName(room.area_id)}`);
+    }
+    const signature = parts.join("|");
+    if (signature !== this._signature) {
+      this._signature = signature;
+      this._render();
+    }
+  }
+
+  // --- skeleton -------------------------------------------------------------
+
+  _build() {
+    this.shadowRoot.innerHTML = `
+      <style>${STYLE}</style>
+      <header class="toolbar"></header>
+      <div class="body">
+        <section class="stage">
+          <div class="tools" hidden></div>
+          <svg class="plan" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"></svg>
+          <div class="empty" hidden></div>
+        </section>
+        <aside class="details"></aside>
+      </div>
+      <input type="file" accept=".svg,image/svg+xml" hidden>
+    `;
+    const root = this.shadowRoot;
+    this._svg = root.querySelector("svg.plan");
+    this._svg.addEventListener("pointerdown", (e) => this._onPointerDown(e));
+    this._svg.addEventListener("pointermove", (e) => this._onPointerMove(e));
+    this._svg.addEventListener("pointerup", (e) => this._onPointerUp(e));
+    this._svg.addEventListener("click", (e) => this._onPlanClick(e));
+    root.addEventListener("click", (e) => this._onAction(e));
+    root.addEventListener("change", (e) => this._onChange(e));
+    root.querySelector('input[type="file"]').addEventListener("change", (e) => this._onFile(e));
+    this._keys = (e) => this._onKey(e);
+    window.addEventListener("keydown", this._keys);
+    this._built = true;
+  }
+
+  // --- rendering ------------------------------------------------------------
+
+  _render() {
+    if (!this._built) return;
+    const root = this.shadowRoot;
+    root.querySelector(".toolbar").innerHTML = this._renderToolbar();
+    const tools = root.querySelector(".tools");
+    tools.hidden = !this._editing;
+    tools.innerHTML = this._editing ? this._renderTools() : "";
+    const model = this._model;
+    const empty = root.querySelector(".empty");
+    const hasPlan = model && (model.rooms.length || model.plan.svg);
+    empty.hidden = !!hasPlan || this._editing;
+    empty.innerHTML = this._fatal
+      ? `<p>${esc(this._fatal)}</p>`
+      : `<ha-icon icon="${ICON.room}"></ha-icon><h2>${esc(this.tr("empty_title"))}</h2>
+         <p>${esc(this.tr(this._isAdmin ? "empty_text" : "empty_view"))}</p>
+         ${this._isAdmin ? `<button class="primary" data-action="edit">${esc(this.tr("edit"))}</button>` : ""}`;
+    this._svg.style.display = hasPlan || this._editing ? "" : "none";
+    if (model) this._renderPlan(model);
+    // Without a plan there is nothing to explain or switch yet.
+    const details = root.querySelector(".details");
+    details.hidden = !hasPlan && !this._editing;
+    details.innerHTML = model && !details.hidden ? this._renderDetails(model) : "";
+  }
+
+  _renderToolbar() {
+    const problems = this._result?.problems?.length || 0;
+    const left = this._narrow
+      ? `<button class="icon" data-action="menu" title="${esc(this.tr("menu"))}"><ha-icon icon="${ICON.menu}"></ha-icon></button>`
+      : "";
+    let right = "";
+    if (this._editing) {
+      right = `
+        <button class="icon" data-action="undo" ${this._undo.length ? "" : "disabled"} title="${esc(this.tr("undo"))}"><ha-icon icon="${ICON.undo}"></ha-icon></button>
+        <button class="icon" data-action="redo" ${this._redo.length ? "" : "disabled"} title="${esc(this.tr("redo"))}"><ha-icon icon="${ICON.redo}"></ha-icon></button>
+        <button class="text" data-action="discard">${esc(this.tr("discard"))}</button>
+        <button class="primary" data-action="save"><ha-icon icon="${ICON.done}"></ha-icon>${esc(this.tr("save"))}</button>`;
+    } else {
+      right = `
+        ${problems ? `<button class="icon badged" data-action="next-problem" title="${esc(this.tr("problems"))}"><ha-icon icon="${ICON.problem}"></ha-icon><span class="count">${problems}</span></button>` : ""}
+        ${this._isAdmin ? `<button class="icon" data-action="edit" title="${esc(this.tr("edit"))}"><ha-icon icon="${ICON.edit}"></ha-icon></button>` : ""}`;
+    }
+    return `${left}<h1>${esc(this.tr("title"))}</h1><div class="spacer"></div>${right}`;
+  }
+
+  _renderTools() {
+    const tool = (name, icon, label) =>
+      `<button class="tool ${this._tool === name ? "active" : ""}" data-action="tool" data-tool="${name}" title="${esc(label)}" aria-pressed="${this._tool === name}">
+         <ha-icon icon="${icon}"></ha-icon><span>${esc(label)}</span></button>`;
+    const imported = !!this._draft.plan.svg;
+    const hint = { room: "hint_room", polygon: "hint_polygon", door: "hint_door", opening: "hint_opening", assign: "hint_assign" }[this._tool];
+    return `
+      <div class="toolrow">
+        ${tool("select", ICON.select, this.tr("tool_select"))}
+        ${imported ? tool("assign", ICON.assign, this.tr("tool_assign")) : tool("room", ICON.room, this.tr("tool_room")) + tool("polygon", ICON.polygon, this.tr("tool_polygon"))}
+        ${tool("door", ICON.door, this.tr("tool_door"))}
+        ${tool("opening", ICON.opening, this.tr("tool_opening"))}
+        <button class="tool" data-action="import" title="${esc(this.tr("tool_import"))}"><ha-icon icon="${ICON.import}"></ha-icon><span>${esc(this.tr("tool_import"))}</span></button>
+      </div>
+      ${hint ? `<div class="hint">${esc(this.tr(hint))}</div>` : ""}`;
+  }
+
+  // What each object looks like right now, derived once per render.
+  _states(model) {
+    const result = this._editing ? null : this._result;
+    const affected = result?.affected || {};
+    const problems = new Map();
+    for (const p of result?.problems || []) problems.set(p.object_id, p.kind);
+    const chain = { rooms: new Set(), doors: new Set(), sources: new Set() };
+    const focus = this._selected?.type === "room" ? affected[this._selected.id] : null;
+    if (focus) {
+      focus.areas.forEach((a) => chain.rooms.add(a));
+      focus.doors.forEach((d) => chain.doors.add(d));
+      chain.sources.add(focus.source);
+    }
+    const sources = new Set(Object.values(affected).map((c) => c.source));
+    const flowDoors = new Set(Object.values(affected).flatMap((c) => c.doors));
+    return { result, affected, problems, chain, focus, sources, flowDoors, pending: result?.pending || {} };
+  }
+
+  _renderPlan(model) {
+    const svg = this._svg;
+    const { width, height } = model.plan;
+    const unit = planUnit(model);
+    // A margin, so symbols on the outer walls are not cut off.
+    const pad = unit * 3;
+    svg.setAttribute("viewBox", `${-pad} ${-pad} ${width + 2 * pad} ${height + 2 * pad}`);
+    svg.style.setProperty("--u", unit);
+    svg.style.aspectRatio = `${width + 2 * pad} / ${height + 2 * pad}`;
+    // Plan units per screen pixel: labels keep a readable size on a phone.
+    const shown = svg.getBoundingClientRect().width || width;
+    this._px = Math.max(width / shown, height / (svg.getBoundingClientRect().height || height));
+    const st = this._states(model);
+    svg.classList.toggle("editing", this._editing);
+    svg.classList.toggle("focus", !!st.focus);
+    svg.classList.toggle("disabled", !!st.result && !st.result.enabled);
+    svg.classList.toggle("tool-draw", this._editing && this._tool !== "select");
+
+    const parts = [];
+    parts.push(`<defs>
+      <pattern id="hatch" width="${unit * 1.6}" height="${unit * 1.6}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="${unit * 1.6}" class="hatch-line" style="stroke-width:${unit * 0.45}"/>
+      </pattern>
+      <pattern id="gridpat" width="${GRID * unit / 10 * 5}" height="${GRID * unit / 10 * 5}" patternUnits="userSpaceOnUse">
+        <path d="M ${GRID * unit / 10 * 5} 0 L 0 0 0 ${GRID * unit / 10 * 5}" class="grid-line" style="stroke-width:${unit * 0.15}"/>
+      </pattern>
+      <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="${3.2}" markerHeight="${3.2}" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" class="arrow-head"/>
+      </marker>
+    </defs>`);
+
+    if (this._editing) {
+      parts.push(`<rect class="grid" x="0" y="0" width="${width}" height="${height}"/>`);
+    }
+    if (model.plan.svg) parts.push(`<g class="import">${this._importedInner(model.plan.svg)}</g>`);
+
+    // Rooms
+    for (const room of model.rooms) {
+      if (!room.shape) continue;
+      const affected = !!st.affected[room.area_id];
+      const cls = ["room", affected ? "affected" : "", st.chain.rooms.has(room.area_id) ? "on-chain" : "",
+        this._isSelected("room", room.area_id) ? "selected" : "", st.problems.has(room.area_id) ? "problem" : ""].join(" ");
+      parts.push(`<polygon class="${cls}" data-type="room" data-id="${esc(room.area_id)}" data-area="${esc(room.area_id)}" points="${room.shape.map((p) => p.join(",")).join(" ")}"/>`);
+      if (affected) parts.push(`<polygon class="hatch ${st.chain.rooms.has(room.area_id) ? "on-chain" : ""}" points="${room.shape.map((p) => p.join(",")).join(" ")}"/>`);
+    }
+
+    // Flow arrows: from each room on a cold path, across the door, into the next.
+    const flows = new Set();
+    for (const cause of Object.values(st.affected)) {
+      for (let i = 0; i < cause.doors.length; i++) {
+        const key = `${cause.areas[i]}>${cause.doors[i]}>${cause.areas[i + 1]}`;
+        if (flows.has(key)) continue;
+        flows.add(key);
+        const door = model.doors.find((d) => d.id === cause.doors[i]);
+        if (!door?.line) continue;
+        const from = this._roomCenter(model, cause.areas[i]);
+        const m = mid(door.line[0], door.line[1]);
+        const n = normal(door.line[0], door.line[1]);
+        const side = from ? Math.sign((from[0] - m[0]) * n[0] + (from[1] - m[1]) * n[1]) || 1 : 1;
+        const a = [m[0] + n[0] * side * unit * 4, m[1] + n[1] * side * unit * 4];
+        const b = [m[0] - n[0] * side * unit * 4, m[1] - n[1] * side * unit * 4];
+        const onChain = st.chain.doors.has(door.id);
+        parts.push(`<line class="flow ${onChain ? "on-chain" : ""}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" marker-end="url(#arrow)"/>`);
+      }
+    }
+
+    // Doors and openings: a gap in the wall, and the symbol in it.
+    for (const door of model.doors) {
+      if (!door.line) continue;
+      const state = this._look(door.id, door.entity_id);
+      const extra = [st.problems.has(door.id) ? "problem" : "", st.chain.doors.has(door.id) ? "on-chain" : "",
+        this._isSelected("door", door.id) ? "selected" : "", st.flowDoors.has(door.id) ? "cold" : ""].join(" ");
+      const [a, b] = door.line;
+      parts.push(`<g class="sym ${extra}"><title>${esc(this._doorTitle(door, state))}</title>${doorSymbol(state, a, b, unit)}</g>`);
+      parts.push(`<line class="hit" data-type="door" data-id="${esc(door.id)}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
+      if (state === "unavailable" || state === "missing") parts.push(this._badge(mid(a, b), state === "missing" ? ICON.problem : ICON.unavailable, `badge ${state === "missing" ? "warn" : "muted"}`, unit));
+    }
+
+    for (const opening of model.openings) {
+      if (!opening.line) continue;
+      const state = this._look(opening.id, opening.entity_id);
+      const pending = st.pending[opening.id];
+      const counting = st.sources.has(opening.id);
+      const look = state === "open" ? (counting ? "source" : pending ? "pending" : "open") : state;
+      const extra = [st.chain.sources.has(opening.id) ? "on-chain" : "", this._isSelected("opening", opening.id) ? "selected" : ""].join(" ");
+      const [a, b] = opening.line;
+      parts.push(`<g class="sym ${extra}"><title>${esc(this._openingName(opening))}</title>${windowSymbol(look, a, b, unit)}</g>`);
+      parts.push(`<line class="hit" data-type="opening" data-id="${esc(opening.id)}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
+      const m = mid(a, b);
+      if (look === "source") parts.push(this._badge(m, ICON.source, "badge cold", unit));
+      else if (look === "pending") parts.push(this._badge(m, ICON.pending, "badge cold-soft", unit));
+      else if (state === "unavailable") parts.push(this._badge(m, ICON.unavailable, "badge muted", unit));
+      else if (state === "missing") parts.push(this._badge(m, ICON.problem, "badge warn", unit));
+    }
+
+    // Labels last, so nothing covers them.
+    for (const room of model.rooms) {
+      const center = this._roomCenter(model, room.area_id);
+      if (center && room.shape) parts.push(this._label(room, center, st, unit));
+    }
+
+    // Drafting previews
+    if (this._gesture?.preview) parts.push(this._gesture.preview);
+    if (this._polygon?.length) {
+      const pts = this._polygon.map((p) => p.join(",")).join(" ");
+      parts.push(`<polyline class="preview" points="${pts}"/>`);
+      parts.push(`<circle class="preview-start" cx="${this._polygon[0][0]}" cy="${this._polygon[0][1]}" r="${unit * 1.2}"/>`);
+    }
+
+    svg.innerHTML = parts.join("");
+    if (model.plan.svg) this._decorateImported(model, st);
+  }
+
+  _badge(point, icon, cls, unit) {
+    const size = unit * 4.4;
+    return `<g class="${cls}" transform="translate(${point[0] - size / 2},${point[1] - size / 2})" pointer-events="none">
+      <circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}"/>
+      <foreignObject x="${size * 0.18}" y="${size * 0.18}" width="${size * 0.64}" height="${size * 0.64}">
+        <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="${icon}" style="--mdc-icon-size:100%;width:100%;height:100%;display:flex"></ha-icon>
+      </foreignObject></g>`;
+  }
+
+  _label(room, center, st, unit) {
+    const climate = this._climate(room.area_id);
+    const affected = !!st.affected[room.area_id];
+    const name = this._areaName(room.area_id);
+    const font = Math.max(unit * 2.3, 12 * (this._px || 1));
+    const w = font * 11, h = font * 4.2;
+    const temp = climate.current !== null ? `${this._num(climate.current)} °` : "";
+    // Name and temperature only: the hatching already says "cold coming in",
+    // and an icon next to a number reads as a verdict on that number.
+    return `<foreignObject class="label-fo" x="${center[0] - w / 2}" y="${center[1] - h / 2}" width="${w}" height="${h}" pointer-events="none">
+      <div xmlns="http://www.w3.org/1999/xhtml" class="label ${affected ? "affected" : ""} ${st.chain.rooms.has(room.area_id) ? "on-chain" : ""}" style="font-size:${font}px">
+        <div class="name">${esc(name)}</div>
+        <div class="meta">${temp ? `<span class="temp">${esc(temp)}</span>` : ""}</div>
+      </div></foreignObject>`;
+  }
+
+  _doorTitle(door, state) {
+    const between = door.areas.map((a) => this._areaName(a)).join(" – ");
+    const what = this.tr(CONTACT_LOOK[state].label);
+    return `${between}: ${what}`;
+  }
+
+  _isSelected(type, id) {
+    return this._selected?.type === type && this._selected.id === id;
+  }
+
+  _importedInner(svgText) {
+    // The server cleaned the plan before it was stored or shown (clean_svg).
+    const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+    const root = doc.documentElement;
+    return root.innerHTML;
+  }
+
+  _decorateImported(model, st) {
+    const layer = this._svg.querySelector("g.import");
+    if (!layer) return;
+    for (const room of model.rooms) {
+      if (!room.svg_id) continue;
+      const el = layer.querySelector(`#${CSS.escape(room.svg_id)}`);
+      if (!el) continue;
+      el.classList.add("room", "imported");
+      el.dataset.type = "room";
+      el.dataset.id = room.area_id;
+      el.dataset.area = room.area_id;
+      el.classList.toggle("affected", !!st.affected[room.area_id]);
+      el.classList.toggle("on-chain", st.chain.rooms.has(room.area_id));
+      el.classList.toggle("selected", this._isSelected("room", room.area_id));
+      if (st.affected[room.area_id]) {
+        // A copy of the shape next to it carries the hatching; next to it, it
+        // shares the shape's transforms. (<use> does not resolve ids inside a
+        // shadow root in every browser.)
+        const hatch = el.cloneNode(false);
+        hatch.removeAttribute("id");
+        hatch.removeAttribute("style");
+        hatch.setAttribute("class", `hatch ${st.chain.rooms.has(room.area_id) ? "on-chain" : ""}`);
+        el.after(hatch);
+      }
+    }
+    if (this._editing && this._tool === "assign") {
+      layer.querySelectorAll("[id]").forEach((el) => {
+        if (el instanceof SVGGeometryElement) el.classList.add("assignable");
+      });
+      if (this._selected?.type === "shape") {
+        layer.querySelector(`#${CSS.escape(this._selected.id)}`)?.classList.add("selected");
+      }
+    }
+    // Labels for imported rooms need their position, known only once drawn.
+    const unit = planUnit(model);
+    const extra = [];
+    for (const room of model.rooms) {
+      if (room.shape || !room.svg_id) continue;
+      const center = this._roomCenter(model, room.area_id);
+      if (center) extra.push(this._label(room, center, st, unit));
+    }
+    if (extra.length) this._svg.insertAdjacentHTML("beforeend", extra.join(""));
+  }
+
+  _roomCenter(model, areaId) {
+    const room = model.rooms.find((r) => r.area_id === areaId);
+    if (!room) return null;
+    if (room.shape) return centroid(room.shape);
+    if (!room.svg_id) return null;
+    const el = this._svg.querySelector(`g.import #${CSS.escape(room.svg_id)}`);
+    if (!el || !el.getBBox) return null;
+    const box = el.getBBox();
+    const m = this._svg.getScreenCTM()?.inverse().multiply(el.getScreenCTM());
+    const p = new DOMPoint(box.x + box.width / 2, box.y + box.height / 2).matrixTransform(m);
+    return [p.x, p.y];
+  }
+
+  // --- details --------------------------------------------------------------
+
+  _renderDetails(model) {
+    if (this._editing) return this._renderEditDetails(model);
+    const sel = this._selected;
+    if (sel?.type === "room") return this._renderRoomDetails(model, sel.id);
+    if (sel?.type === "door" || sel?.type === "opening") return this._renderContactDetails(model, sel);
+    return this._renderOverview(model);
+  }
+
+  _renderOverview(model) {
+    const st = this._states(model);
+    // One block per open window: where it lets cold in, and which rooms it reaches.
+    const bySource = new Map();
+    for (const [area, cause] of Object.entries(st.affected)) {
+      if (!bySource.has(cause.source)) bySource.set(cause.source, []);
+      bySource.get(cause.source).push(area);
+    }
+    const sources = [...bySource.entries()].map(([sourceId, areas]) => {
+      const source = model.openings.find((o) => o.id === sourceId);
+      return `<button class="row" data-action="select" data-type="opening" data-id="${esc(sourceId)}">
+          <ha-icon icon="${ICON.source}" class="i-cold"></ha-icon>
+          <span class="grow"><span class="strong">${esc(source ? this._entityName(source.entity_id) : sourceId)}</span>
+          <span class="sub">${esc(this.tr("is_open"))}</span></span></button>
+        <div class="chips reached">${areas.map((a) => `<button class="chip cold-soft" data-action="select" data-type="room" data-id="${esc(a)}"><ha-icon icon="${ICON.cold}"></ha-icon>${esc(this._areaName(a))}</button>`).join("")}</div>`;
+    });
+    const problems = (st.result?.problems || []).map((p) => `<button class="row" data-action="select-object" data-id="${esc(p.object_id)}">
+        <ha-icon icon="${p.kind === "unavailable" ? ICON.unavailable : ICON.problem}" class="${p.kind === "unavailable" ? "muted" : "i-warn"}"></ha-icon>
+        <span class="grow"><span class="strong">${esc(this._objectLabel(model, p.object_id))}</span>
+        <span class="sub">${esc(this.tr(`problem_${p.kind}`))}</span></span></button>`);
+    const enabled = st.result ? st.result.enabled : this._house?.enabled;
+    const toggle = `<button class="row toggle" data-action="toggle-enabled" role="switch" aria-checked="${!!enabled}" ${this._isAdmin ? "" : "disabled"}>
+        <ha-icon icon="${enabled ? ICON.power : ICON.off}" class="${enabled ? "" : "muted"}"></ha-icon>
+        <span class="grow"><span class="strong">${esc(this.tr("active"))}</span>
+        <span class="sub">${esc(this.tr(enabled ? "active_on" : "inactive"))}</span></span>
+        <span class="switch ${enabled ? "on" : ""}"><span></span></span></button>`;
+    const pending = Object.entries(st.pending).map(([id, when]) => {
+      const opening = model.openings.find((o) => o.id === id);
+      const seconds = Math.max(0, Math.round((new Date(when) - Date.now()) / 1000));
+      return `<button class="row" data-action="select" data-type="opening" data-id="${esc(id)}">
+          <ha-icon icon="${ICON.pending}" class="i-cold"></ha-icon>
+          <span class="grow"><span class="strong">${esc(opening ? this._openingName(opening) : id)}</span>
+          <span class="sub">${esc(this.tr("counts_in", { s: seconds }))}</span></span></button>`;
+    });
+    let summary;
+    if (st.result && !st.result.enabled) summary = `<div class="status off"><ha-icon icon="${ICON.off}"></ha-icon>${esc(this.tr("inactive"))}</div>`;
+    else if (sources.length || pending.length) summary = `<h3>${esc(this.tr("affected_title"))}</h3>${sources.join("")}${pending.join("")}`;
+    else summary = `<div class="status calm"><ha-icon icon="${ICON.power}"></ha-icon>${esc(this.tr("all_closed"))}</div>`;
+    return `${summary}
+      ${problems.length ? `<h3>${esc(this.tr("problems"))}</h3>${problems.join("")}` : ""}
+      ${this._renderLegend()}
+      <div class="settings">${toggle}</div>`;
+  }
+
+  _renderLegend() {
+    const u = 2.4;
+    const item = (svg, label) => `<div class="legend-item"><svg viewBox="0 0 48 26">${svg}</svg><span>${esc(label)}</span></div>`;
+    const wall = (inner) => `<line class="legend-wall" x1="0" y1="18" x2="48" y2="18" style="stroke-width:${u * 0.5}"/><g class="sym">${inner}</g>`;
+    const badge = (icon, cls) => this._badge([24, 18], icon, `badge ${cls}`, u * 1.9);
+    return `<div class="legend">
+      ${item(wall(windowSymbol("source", [8, 18], [40, 18], u)) + badge(ICON.source, "cold"), this.tr("legend_source"))}
+      ${item(`<defs><pattern id="legend-hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" class="hatch-line" style="stroke-width:1.6"/></pattern></defs>
+        <rect class="room affected" x="2" y="3" width="44" height="20" style="stroke-width:1"/><rect x="2" y="3" width="44" height="20" fill="url(#legend-hatch)"/>`, this.tr("legend_affected"))}
+      ${item(wall(doorSymbol("open", [32, 18], [14, 18], u)), this.tr("legend_door_open"))}
+      ${item(wall(doorSymbol("closed", [14, 18], [32, 18], u)), this.tr("legend_door_closed"))}
+      ${item(wall(doorSymbol("passage", [12, 18], [36, 18], u)), this.tr("legend_passage"))}
+      ${item(wall(doorSymbol("unavailable", [12, 18], [36, 18], u)) + badge(ICON.unavailable, "muted"), this.tr("legend_unavailable"))}
+      ${item(wall(windowSymbol("no_sensor", [8, 18], [40, 18], u)), this.tr("legend_no_sensor"))}
+    </div>`;
+  }
+
+  _objectLabel(model, objectId) {
+    const room = model.rooms.find((r) => r.area_id === objectId);
+    if (room) return this._areaName(room.area_id);
+    const door = model.doors.find((d) => d.id === objectId);
+    if (door) return door.entity_id ? this._entityName(door.entity_id) : door.areas.map((a) => this._areaName(a)).join(" – ");
+    const opening = model.openings.find((o) => o.id === objectId);
+    if (opening) return this._openingName(opening);
+    return objectId;
+  }
+
+  _renderRoomDetails(model, areaId) {
+    const climate = this._climate(areaId);
+    const cause = this._result?.affected?.[areaId];
+    let chain = "";
+    if (cause) {
+      const chips = [];
+      const source = model.openings.find((o) => o.id === cause.source);
+      chips.push(`<button class="chip cold" data-action="select" data-type="opening" data-id="${esc(cause.source)}"><ha-icon icon="${ICON.source}"></ha-icon>${esc(source ? this._entityName(source.entity_id) : cause.source)}</button>`);
+      cause.doors.forEach((doorId, i) => {
+        const door = model.doors.find((d) => d.id === doorId);
+        const label = door?.entity_id ? this._entityName(door.entity_id) : this.tr("passage_short");
+        chips.push(`<ha-icon icon="${ICON.chevron}" class="muted sep"></ha-icon>`);
+        chips.push(`<button class="chip" data-action="select" data-type="door" data-id="${esc(doorId)}"><ha-icon icon="${door?.entity_id ? ICON.door : ICON.passage}"></ha-icon>${esc(label)}</button>`);
+        chips.push(`<ha-icon icon="${ICON.chevron}" class="muted sep"></ha-icon>`);
+        chips.push(`<span class="chip ${i === cause.doors.length - 1 ? "cold-soft" : ""}">${esc(this._areaName(cause.areas[i + 1]))}</span>`);
+      });
+      chain = `<h3>${esc(this.tr("cause"))}</h3><div class="chain">${chips.join("")}</div>`;
+    }
+    const unit = climate.unit;
+    return `
+      <div class="head"><h2>${esc(this._areaName(areaId))}</h2>
+        <button class="icon" data-action="deselect"><ha-icon icon="${ICON.discard}"></ha-icon></button></div>
+      <div class="status ${cause ? "cold" : "calm"}"><ha-icon icon="${cause ? ICON.cold : ICON.power}"></ha-icon>
+        <span>${esc(this.tr(cause ? (cause.doors.length ? "room_reached" : "room_source") : "not_affected"))}</span></div>
+      <div class="stats">
+        ${climate.current !== null ? `<div><span class="sub">${esc(this.tr("current"))}</span><span class="big">${this._num(climate.current)} ${esc(unit)}</span></div>` : ""}
+      </div>
+      ${climate.entityId?.startsWith("climate.") ? `<button class="row" data-action="more-info" data-entity="${esc(climate.entityId)}">
+          <ha-icon icon="${ICON.heat}" class="${climate.heating ? "i-heat" : "muted"}"></ha-icon>
+          <span class="grow"><span class="strong">${esc(this.tr("heating_title"))}</span>
+          <span class="sub">${esc(this.tr(climate.heating ? "heating" : "idle"))}${climate.target !== null ? ` · ${esc(this.tr("target_heating"))} ${this._num(Number(climate.target))} ${esc(unit)}` : ""}</span></span>
+          <ha-icon icon="${ICON.chevron}" class="muted"></ha-icon></button>`
+        : climate.entityId ? `<button class="text" data-action="more-info" data-entity="${esc(climate.entityId)}">${esc(this._entityName(climate.entityId))}</button>` : ""}
+      ${chain}`;
+  }
+
+  _renderContactDetails(model, sel) {
+    const obj = sel.type === "door" ? model.doors.find((d) => d.id === sel.id) : model.openings.find((o) => o.id === sel.id);
+    if (!obj) return this._renderOverview(model);
+    const state = this._look(obj.id, obj.entity_id);
+    const look = CONTACT_LOOK[state];
+    const title = sel.type === "door" ? obj.areas.map((a) => this._areaName(a)).join(" – ") : this._areaName(obj.area_id);
+    return `
+      <div class="head"><h2>${esc(title)}</h2>
+        <button class="icon" data-action="deselect"><ha-icon icon="${ICON.discard}"></ha-icon></button></div>
+      <div class="sub">${esc(this.tr(sel.type))}</div>
+      <div class="status ${look.tone[sel.type]}"><ha-icon icon="${look.icon[sel.type]}"></ha-icon>${esc(this.tr(look.label))}</div>
+      ${obj.entity_id && state !== "missing" ? `<button class="text" data-action="more-info" data-entity="${esc(obj.entity_id)}">${esc(this._entityName(obj.entity_id))}</button>` : ""}`;
+  }
+
+  _renderEditDetails(model) {
+    const sel = this._selected;
+    const areaOptions = (current, exclude = []) => {
+      const areas = Object.values(this._hass.areas || {}).sort((a, b) => a.name.localeCompare(b.name));
+      return `<option value="">${esc(this.tr("no_area"))}</option>` + areas
+        .filter((a) => a.area_id === current || !exclude.includes(a.area_id))
+        .map((a) => `<option value="${esc(a.area_id)}" ${a.area_id === current ? "selected" : ""}>${esc(a.name)}</option>`).join("");
+    };
+    const sensorOptions = (current, preferArea, allowPassage) => {
+      const contacts = this._contacts();
+      const near = contacts.filter((s) => preferArea.includes(this._entityArea(s.entity_id)));
+      const rest = contacts.filter((s) => !near.includes(s));
+      const opt = (s) => `<option value="${esc(s.entity_id)}" ${s.entity_id === current ? "selected" : ""}>${esc(this._entityName(s.entity_id))}</option>`;
+      const missing = current && !this._hass.states[current] ? `<option value="${esc(current)}" selected>${esc(current)}</option>` : "";
+      return `<option value="" ${!current ? "selected" : ""}>${esc(this.tr(allowPassage ? "passage" : "no_sensor"))}</option>${missing}
+        ${near.length ? `<optgroup label="${esc(preferArea.map((a) => this._areaName(a)).join(", "))}">${near.map(opt).join("")}</optgroup>` : ""}
+        <optgroup label="…">${rest.map(opt).join("")}</optgroup>`;
+    };
+
+    if (sel?.type === "room" || sel?.type === "shape") {
+      const room = sel.type === "room" ? model.rooms.find((r) => r.area_id === sel.id) : null;
+      const used = model.rooms.map((r) => r.area_id);
+      return `<div class="head"><h2>${esc(this.tr("room"))}</h2></div>
+        <label>${esc(this.tr("area"))}<select data-field="room-area">${areaOptions(room?.area_id || "", used)}</select></label>
+        ${room ? `<button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>` : ""}`;
+    }
+    if (sel?.type === "door") {
+      const door = model.doors.find((d) => d.id === sel.id);
+      if (door) {
+        return `<div class="head"><h2>${esc(this.tr("door"))}</h2></div>
+          <label>${esc(this.tr("between"))}<select data-field="door-a">${areaOptions(door.areas[0])}</select></label>
+          <label>&nbsp;<select data-field="door-b">${areaOptions(door.areas[1])}</select></label>
+          <label>${esc(this.tr("sensor"))}<select data-field="door-sensor">${sensorOptions(door.entity_id, door.areas, true)}</select></label>
+          <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
+      }
+    }
+    if (sel?.type === "opening") {
+      const opening = model.openings.find((o) => o.id === sel.id);
+      if (opening) {
+        return `<div class="head"><h2>${esc(this.tr("opening"))}</h2></div>
+          <label>${esc(this.tr("area"))}<select data-field="opening-area">${areaOptions(opening.area_id)}</select></label>
+          <label>${esc(this.tr("sensor"))}<select data-field="opening-sensor">${sensorOptions(opening.entity_id, [opening.area_id], false)}</select></label>
+          <label>${esc(this.tr("delay"))}<span class="inline"><input type="number" min="0" max="${this._maxDelay}" step="5" data-field="opening-delay" value="${opening.delay}"> ${esc(this.tr("seconds"))}</span></label>
+          <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
+      }
+    }
+    const unplaced = Object.values(this._hass.areas || {}).filter((a) => !model.rooms.some((r) => r.area_id === a.area_id));
+    return `${unplaced.length ? `<h3>${esc(this.tr("unplaced"))}</h3><div class="chips">${unplaced.map((a) => `<span class="chip dashed">${esc(a.name)}</span>`).join("")}</div>` : ""}
+      ${model.plan.svg ? `<button class="text danger" data-action="remove-import"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("remove_import"))}</button>` : ""}`;
+  }
+
+  // --- editing --------------------------------------------------------------
+
+  _change(mutate) {
+    this._undo.push(clone(this._draft));
+    if (this._undo.length > 100) this._undo.shift();
+    this._redo = [];
+    mutate(this._draft);
+    this._render();
+  }
+
+  _point(e) {
+    const ctm = this._svg.getScreenCTM();
+    if (!ctm) return [0, 0];
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
+    return [p.x, p.y];
+  }
+
+  _snap(p) {
+    const model = this._draft;
+    const unit = planUnit(model);
+    const tol = (SNAP / 100) * unit * 10;
+    let best = null, bestD = tol;
+    for (const room of model.rooms) {
+      for (const v of room.shape || []) {
+        const d = dist(p, v);
+        if (d < bestD) { best = v; bestD = d; }
+      }
+    }
+    if (best) return [...best];
+    const g = GRID * (unit / 10);
+    return [Math.round(p[0] / g) * g, Math.round(p[1] / g) * g];
+  }
+
+  // Doors and openings lie on a wall: snap the segment onto the nearest edge.
+  _snapToEdge(a, b) {
+    const model = this._draft;
+    const unit = planUnit(model);
+    let best = null, bestD = unit * 3;
+    const m = mid(a, b);
+    for (const room of model.rooms) {
+      const s = room.shape;
+      if (!s) continue;
+      for (let i = 0; i < s.length; i++) {
+        const p = s[i], q = s[(i + 1) % s.length];
+        const d = dist(m, project(m, p, q));
+        if (d < bestD) { bestD = d; best = [p, q]; }
+      }
+    }
+    if (!best) return [a, b];
+    return [project(a, best[0], best[1]), project(b, best[0], best[1])];
+  }
+
+  _areasBeside(a, b) {
+    const unit = planUnit(this._draft);
+    const m = mid(a, b);
+    const n = normal(a, b);
+    const found = [];
+    for (const side of [1, -1]) {
+      const probe = [m[0] + n[0] * side * unit * (DOOR_PROBE / 10), m[1] + n[1] * side * unit * (DOOR_PROBE / 10)];
+      found.push(this._areaAt(probe));
+    }
+    return found;
+  }
+
+  _areaAt(p) {
+    const ctm = this._svg.getScreenCTM();
+    if (!ctm) return null;
+    const s = new DOMPoint(p[0], p[1]).matrixTransform(ctm);
+    for (const el of this.shadowRoot.elementsFromPoint(s.x, s.y)) {
+      if (el.dataset?.area) return el.dataset.area;
+    }
+    return null;
+  }
+
+  _onPointerDown(e) {
+    if (!this._editing || e.button !== 0) return;
+    const p = this._snap(this._point(e));
+    if (this._tool === "room" || this._tool === "door" || this._tool === "opening") {
+      this._gesture = { start: p, end: p };
+      this._svg.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    }
+  }
+
+  _onPointerMove(e) {
+    if (!this._gesture) return;
+    const p = this._snap(this._point(e));
+    this._gesture.end = p;
+    const [a, b] = [this._gesture.start, p];
+    if (this._tool === "room") {
+      const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
+      this._gesture.preview = `<rect class="preview" x="${x}" y="${y}" width="${Math.abs(a[0] - b[0])}" height="${Math.abs(a[1] - b[1])}"/>`;
+    } else {
+      const [s, t] = this._snapToEdge(a, b);
+      this._gesture.preview = `<line class="preview ${this._tool}" x1="${s[0]}" y1="${s[1]}" x2="${t[0]}" y2="${t[1]}"/>`;
+    }
+    this._renderPlan(this._draft);
+  }
+
+  _onPointerUp(e) {
+    const g = this._gesture;
+    if (!g) return;
+    this._gesture = null;
+    this._svg.releasePointerCapture?.(e.pointerId);
+    const [a, b] = [g.start, g.end];
+    const unit = planUnit(this._draft);
+    if (dist(a, b) < unit) { this._render(); return; }
+    if (this._tool === "room") {
+      if (Math.abs(a[0] - b[0]) < unit || Math.abs(a[1] - b[1]) < unit) { this._render(); return; }
+      const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]);
+      const y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+      const pending = uid("new");
+      this._change((m) => m.rooms.push({ area_id: pending, shape: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], svg_id: null }));
+      this._selected = { type: "room", id: pending };
+      this._render();
+      return;
+    }
+    const [s, t] = this._snapToEdge(a, b);
+    const [left, right] = this._areasBeside(s, t);
+    if (this._tool === "door") {
+      const id = uid("door");
+      this._change((m) => m.doors.push({ id, areas: [left || "", right || ""], entity_id: null, line: [s, t] }));
+      this._selected = { type: "door", id };
+    } else {
+      const id = uid("opening");
+      this._change((m) => m.openings.push({ id, area_id: left || right || "", entity_id: "", delay: 0, line: [s, t] }));
+      this._selected = { type: "opening", id };
+    }
+    this._render();
+  }
+
+  _onPlanClick(e) {
+    const target = e.target.closest?.("[data-type]") || e.target;
+    if (this._editing && this._tool === "polygon") {
+      const p = this._snap(this._point(e));
+      const unit = planUnit(this._draft);
+      if (this._polygon?.length >= 3 && dist(p, this._polygon[0]) < unit * 2) {
+        const shape = this._polygon;
+        this._polygon = null;
+        const pending = uid("new");
+        this._change((m) => m.rooms.push({ area_id: pending, shape, svg_id: null }));
+        this._selected = { type: "room", id: pending };
+        this._render();
+        return;
+      }
+      this._polygon = [...(this._polygon || []), p];
+      this._renderPlan(this._draft);
+      return;
+    }
+    if (this._editing && this._tool === "assign") {
+      // Text drawn on top of a room must not swallow the tap.
+      const shape = this.shadowRoot.elementsFromPoint(e.clientX, e.clientY)
+        .find((el) => el instanceof SVGGeometryElement && el.id && el.closest("g.import"));
+      if (shape) {
+        const room = this._draft.rooms.find((r) => r.svg_id === shape.id);
+        this._selected = room ? { type: "room", id: room.area_id } : { type: "shape", id: shape.id };
+        this._render();
+      }
+      return;
+    }
+    if (this._editing && this._tool !== "select") return;
+    if (target?.dataset?.type) {
+      this._selected = { type: target.dataset.type, id: target.dataset.id };
+    } else {
+      this._selected = null;
+    }
+    this._render();
+  }
+
+  _onChange(e) {
+    const field = e.target.dataset?.field;
+    if (!field || !this._editing) return;
+    const value = e.target.value;
+    const sel = this._selected;
+    this._change((m) => {
+      if (field === "room-area") {
+        if (sel.type === "shape") {
+          const existing = m.rooms.find((r) => r.area_id === value);
+          if (existing) existing.svg_id = sel.id;
+          else m.rooms.push({ area_id: value, shape: null, svg_id: sel.id });
+          return;
+        }
+        const room = m.rooms.find((r) => r.area_id === sel.id);
+        if (room) {
+          const old = room.area_id;
+          room.area_id = value;
+          for (const d of m.doors) d.areas = d.areas.map((a) => (a === old ? value : a));
+          for (const o of m.openings) if (o.area_id === old) o.area_id = value;
+        }
+      }
+      const door = m.doors.find((d) => d.id === sel?.id);
+      if (field === "door-a" && door) door.areas[0] = value;
+      if (field === "door-b" && door) door.areas[1] = value;
+      if (field === "door-sensor" && door) door.entity_id = value || null;
+      const opening = m.openings.find((o) => o.id === sel?.id);
+      if (field === "opening-area" && opening) opening.area_id = value;
+      if (field === "opening-sensor" && opening) opening.entity_id = value;
+      if (field === "opening-delay" && opening) opening.delay = Math.max(0, Math.min(this._maxDelay, parseInt(value, 10) || 0));
+    });
+    if (field === "room-area") this._selected = { type: "room", id: value };
+    this._render();
+  }
+
+  async _onFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    try {
+      const { svg } = await this._hass.callWS({ type: "thermal_zones/clean_svg", svg: text });
+      const root = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
+      const vb = (root.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
+      const width = vb.length === 4 && vb[2] > 0 ? vb[2] : parseFloat(root.getAttribute("width")) || 1000;
+      const height = vb.length === 4 && vb[3] > 0 ? vb[3] : parseFloat(root.getAttribute("height")) || 700;
+      // Drawn rooms do not line up with someone else's drawing; the plan's
+      // own shapes become the rooms.
+      this._change((m) => {
+        m.plan = { width, height, svg };
+        m.rooms = m.rooms.filter((r) => !r.shape);
+      });
+      this._tool = "assign";
+      this._render();
+    } catch (err) {
+      this._toast(this.tr("save_failed", { reason: this._reason(err) }));
+    }
+  }
+
+  _toast(message, action) {
+    this.dispatchEvent(new CustomEvent("hass-notification", {
+      bubbles: true, composed: true,
+      detail: { message, duration: 4000, ...(action ? { action } : {}) },
+    }));
+  }
+
+  async _save() {
+    const draft = this._draft;
+    // Rooms still waiting for an area cannot be stored; they stay in the
+    // editor with their field marked rather than vanishing.
+    const incomplete = draft.rooms.find((r) => !this._hass.areas?.[r.area_id])
+      || draft.doors.find((d) => d.areas.some((a) => !a))
+      || draft.openings.find((o) => !o.area_id);
+    if (incomplete) {
+      this._selected = incomplete.area_id !== undefined && draft.rooms.includes(incomplete)
+        ? { type: "room", id: incomplete.area_id }
+        : draft.doors.includes(incomplete) ? { type: "door", id: incomplete.id } : { type: "opening", id: incomplete.id };
+      this._tool = "select";
+      this._render();
+      this.shadowRoot.querySelector(".details select")?.focus();
+      return;
+    }
+    try {
+      this._house = await this._hass.callWS({ type: "thermal_zones/save", house: draft });
+      this._draft = null;
+      this._undo = [];
+      this._redo = [];
+      this._selected = null;
+      this._tool = "select";
+      this._toast(this.tr("saved"));
+    } catch (err) {
+      this._toast(this.tr("save_failed", { reason: this._reason(err) }));
+    }
+    this._render();
+  }
+
+  _onAction(e) {
+    const el = e.target.closest?.("[data-action]");
+    if (!el || el.disabled) return;
+    const action = el.dataset.action;
+    switch (action) {
+      case "menu":
+        this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
+        break;
+      case "edit":
+        if (!this._house) break;
+        this._draft = clone(this._house);
+        this._selected = null;
+        this._tool = this._draft.rooms.length || this._draft.plan.svg ? "select" : "room";
+        this._render();
+        break;
+      case "save":
+        this._save();
+        break;
+      case "discard": {
+        const lost = this._draft;
+        const undo = this._undo, redo = this._redo;
+        this._draft = null; this._undo = []; this._redo = []; this._selected = null; this._polygon = null;
+        this._render();
+        this._toast(this.tr("discarded"), {
+          text: this.tr("undo"),
+          action: () => { this._draft = lost; this._undo = undo; this._redo = redo; this._render(); },
+        });
+        break;
+      }
+      case "undo":
+        if (this._undo.length) { this._redo.push(clone(this._draft)); this._draft = this._undo.pop(); this._render(); }
+        break;
+      case "redo":
+        if (this._redo.length) { this._undo.push(clone(this._draft)); this._draft = this._redo.pop(); this._render(); }
+        break;
+      case "tool":
+        this._tool = el.dataset.tool;
+        this._polygon = null;
+        this._render();
+        break;
+      case "import":
+        this.shadowRoot.querySelector('input[type="file"]').click();
+        break;
+      case "remove-import":
+        this._change((m) => { m.plan.svg = null; m.rooms = m.rooms.filter((r) => r.shape); });
+        this._tool = "select";
+        this._render();
+        break;
+      case "delete": {
+        const sel = this._selected;
+        this._change((m) => {
+          if (sel.type === "room") {
+            m.rooms = m.rooms.filter((r) => r.area_id !== sel.id);
+          }
+          m.doors = m.doors.filter((d) => d.id !== sel.id);
+          m.openings = m.openings.filter((o) => o.id !== sel.id);
+        });
+        this._selected = null;
+        this._render();
+        break;
+      }
+      case "select":
+        this._selected = { type: el.dataset.type, id: el.dataset.id };
+        this._render();
+        break;
+      case "select-object": {
+        const id = el.dataset.id;
+        this._selected = { type: this._objectType(this._model, id), id };
+        this._render();
+        break;
+      }
+      case "next-problem": {
+        const problems = this._result?.problems || [];
+        if (!problems.length) break;
+        const ids = problems.map((p) => p.object_id);
+        const at = ids.indexOf(this._selected?.id);
+        const id = ids[(at + 1) % ids.length];
+        this._selected = { type: this._objectType(this._model, id), id };
+        this._render();
+        break;
+      }
+      case "deselect":
+        this._selected = null;
+        this._render();
+        break;
+      case "more-info":
+        this.dispatchEvent(new CustomEvent("hass-more-info", { bubbles: true, composed: true, detail: { entityId: el.dataset.entity } }));
+        break;
+      case "toggle-enabled": {
+        // The result says what is in force; the subscription brings the change.
+        this._hass.callWS({ type: "thermal_zones/set_enabled", enabled: !this._result?.enabled })
+          .catch((err) => this._toast(this.tr("save_failed", { reason: this._reason(err) })));
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  _onKey(e) {
+    if (!this._editing || !this.isConnected) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      this._onAction({ target: { closest: () => ({ dataset: { action: e.shiftKey ? "redo" : "undo" } }) } });
+    } else if (e.key === "Escape") {
+      this._polygon = null;
+      this._gesture = null;
+      this._selected = null;
+      this._render();
+    } else if ((e.key === "Delete" || e.key === "Backspace") && this._selected && !["INPUT", "SELECT"].includes(e.composedPath()[0]?.tagName)) {
+      this._onAction({ target: { closest: () => ({ dataset: { action: "delete" } }) } });
+    }
+  }
+}
+
+// Colours come from the theme; the fallbacks are Home Assistant's defaults.
+// --tz-cold is the one accent of this panel: it marks where cold comes in and
+// where it reaches. 3:1 against both the light and the dark card background.
+const STYLE = `
+:host {
+  --tz-cold: var(--state-binary_sensor-cold-on-color, var(--blue-color, #2196f3));
+  --tz-cold-soft: color-mix(in srgb, var(--tz-cold) 14%, transparent);
+  --tz-warn: var(--warning-color, #ff9800);
+  --tz-heat: var(--state-climate-heat-color, var(--deep-orange-color, #ff6f22));
+  --tz-wall: color-mix(in srgb, var(--primary-text-color) 55%, transparent);
+  --tz-room: var(--card-background-color, #fff);
+  --tz-muted: var(--secondary-text-color);
+  display: block;
+  height: 100%;
+  background: var(--primary-background-color);
+  color: var(--primary-text-color);
+  font-family: var(--ha-font-family-body, Roboto, sans-serif);
+}
+* { box-sizing: border-box; }
+.toolbar {
+  display: flex; align-items: center; gap: 4px;
+  height: var(--header-height, 56px); padding: 0 12px;
+  background: var(--app-header-background-color, var(--primary-background-color));
+  color: var(--app-header-text-color, var(--primary-text-color));
+  border-bottom: var(--app-header-border-bottom, 1px solid var(--divider-color));
+}
+.toolbar h1 { font-size: 20px; font-weight: 400; margin: 0 0 0 8px; white-space: nowrap; }
+.spacer { flex: 1; }
+button { font: inherit; color: inherit; cursor: pointer; border: none; background: none; }
+button:disabled { opacity: .38; cursor: default; }
+button.icon.badged { position: relative; color: var(--tz-warn); }
+button.icon .count { position: absolute; top: 4px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--tz-warn); color: var(--text-primary-color, #fff); font-size: 11px; font-weight: 500; line-height: 16px; text-align: center; }
+button.icon { width: 40px; height: 40px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; }
+button.icon:hover:not(:disabled), button.text:hover, button.row:hover, button.tool:hover { background: color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
+button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+button.primary {
+  display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; border-radius: 18px;
+  background: var(--primary-color); color: var(--text-primary-color, #fff); font-weight: 500;
+}
+button.text { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 18px; color: var(--primary-color); font-weight: 500; }
+button.text.danger { color: var(--error-color, #db4437); }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 12px; border-radius: 8px;
+  border: 1px solid var(--outline-color, var(--divider-color)); background: var(--card-background-color); font-size: 14px;
+  --mdc-icon-size: 18px; white-space: nowrap;
+}
+.chip.warn { border-color: var(--tz-warn); color: var(--primary-text-color); }
+.chip.warn ha-icon { color: var(--tz-warn); }
+.chip.on ha-icon { color: var(--primary-color); }
+.chip.off { border-style: dashed; color: var(--tz-muted); }
+.chip.cold { border-color: var(--tz-cold); }
+.chip.cold ha-icon, .chip.cold-soft ha-icon { color: var(--tz-cold); }
+.chip.cold-soft { border-color: var(--divider-color); }
+.chip.dashed { border-style: dashed; color: var(--tz-muted); }
+.body { display: flex; height: calc(100% - var(--header-height, 56px)); }
+.stage { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 16px; gap: 12px; }
+.details { width: 360px; flex: none; overflow-y: auto; padding: 16px; margin: 16px 16px 16px 0; align-self: flex-start; max-height: calc(100% - 32px);
+  background: var(--ha-card-background, var(--card-background-color)); border-radius: var(--ha-card-border-radius, 12px);
+  border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color)); }
+:host([narrow]) .body { flex-direction: column; height: auto; min-height: calc(100% - var(--header-height, 56px)); }
+:host([narrow]) .stage { padding: 8px; flex: none; }
+:host([narrow]) .details { width: auto; margin: 0 8px 8px; max-height: none; align-self: stretch; }
+:host([narrow]) svg.plan { flex: none; height: auto; }
+svg.plan { flex: 1; width: 100%; min-height: 0; touch-action: none; user-select: none; }
+.empty[hidden], .details[hidden] { display: none; }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px; gap: 8px; --mdc-icon-size: 56px; color: var(--tz-muted); }
+.empty h2 { color: var(--primary-text-color); font-weight: 400; margin: 8px 0 0; }
+.tools { display: flex; flex-direction: column; gap: 6px; }
+.toolrow { display: flex; flex-wrap: wrap; gap: 4px; }
+button.tool { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid var(--divider-color); background: var(--card-background-color); font-size: 14px; --mdc-icon-size: 20px; }
+button.tool.active { background: color-mix(in srgb, var(--primary-color) 16%, var(--card-background-color)); border-color: var(--primary-color); }
+:host([narrow]) button.tool span { display: none; }
+.hint { font-size: 13px; color: var(--tz-muted); }
+
+/* --- plan --- */
+.grid { fill: url(#gridpat); pointer-events: none; }
+.grid-line { fill: none; stroke: var(--divider-color); }
+.room { fill: var(--tz-room); stroke: var(--tz-wall); stroke-width: calc(var(--u) * .5); stroke-linejoin: round; cursor: pointer; transition: opacity .2s; }
+.room.affected { fill: color-mix(in srgb, var(--tz-cold) 12%, var(--tz-room)); }
+.room.selected { stroke: var(--primary-color); stroke-width: calc(var(--u) * .9); }
+.room.problem { stroke-dasharray: calc(var(--u) * 1.4) calc(var(--u) * .9); stroke: var(--tz-warn); }
+.room.imported { vector-effect: non-scaling-stroke; }
+.hatch { fill: url(#hatch); stroke: none; pointer-events: none; }
+.hatch-line { stroke: var(--tz-cold); stroke-opacity: .55; }
+g.import .assignable { cursor: pointer; }
+g.import .assignable:hover { stroke: var(--primary-color); }
+g.import .selected { stroke: var(--primary-color) !important; stroke-width: 3px; vector-effect: non-scaling-stroke; }
+.sym { pointer-events: none; stroke-linecap: round; fill: none; }
+.sym .gap { stroke: var(--tz-room); stroke-linecap: butt; }
+.sym .jamb { stroke: var(--tz-wall); }
+.sym .leaf { stroke: var(--tz-wall); }
+.sym .swing { stroke: var(--tz-muted); fill: none; stroke-dasharray: 2 2; }
+.sym .passage { stroke: var(--tz-muted); stroke-linecap: round; }
+.sym .leaf.unavailable, .sym .pane.unavailable { stroke: var(--tz-muted); }
+.sym .leaf.missing, .sym .pane.missing { stroke: var(--tz-warn); }
+.sym .pane { stroke: var(--tz-wall); }
+.sym .pane.nosensor { stroke-linecap: round; }
+.sym .window-open { stroke: var(--tz-cold); }
+.sym.cold .leaf, .sym.cold .swing { stroke: var(--tz-cold); }
+.sym.selected .leaf, .sym.selected .pane, .sym.selected .jamb { stroke: var(--primary-color); }
+.legend-wall { stroke: var(--tz-wall); }
+.hit { stroke: transparent; stroke-width: calc(var(--u) * 4); cursor: pointer; stroke-linecap: round; }
+.flow { stroke: var(--tz-cold); stroke-width: calc(var(--u) * .7); stroke-linecap: round; pointer-events: none;
+  stroke-dasharray: calc(var(--u) * 1.4) calc(var(--u) * .9); animation: flow 1.2s linear infinite; }
+.arrow-head { fill: var(--tz-cold); }
+@keyframes flow { to { stroke-dashoffset: calc(var(--u) * -2.3); } }
+@media (prefers-reduced-motion: reduce) { .flow { animation: none; stroke-dasharray: none; } }
+.badge circle { fill: var(--card-background-color); stroke-width: calc(var(--u) * .45); }
+.badge.cold circle { fill: var(--tz-cold); stroke: var(--tz-cold); }
+.badge.cold ha-icon { color: #fff; }
+.badge.cold-soft circle { stroke: var(--tz-cold); }
+.badge.cold-soft ha-icon { color: var(--tz-cold); }
+.badge.muted circle { stroke: var(--tz-muted); stroke-dasharray: calc(var(--u) * .8) calc(var(--u) * .5); }
+.badge.muted ha-icon { color: var(--tz-muted); }
+.badge.warn circle { stroke: var(--tz-warn); }
+.badge.warn ha-icon { color: var(--tz-warn); }
+.label { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; line-height: 1.15; color: var(--primary-text-color); }
+.label .name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: clip; max-width: 100%; }
+.label .meta { display: flex; align-items: center; gap: .25em; color: var(--tz-muted); }
+.label .i-cold { color: var(--tz-cold); }
+.i-heat { color: var(--tz-heat); }
+svg.focus .room:not(.on-chain), svg.focus .flow:not(.on-chain),
+svg.focus .sym:not(.on-chain), svg.focus .hatch:not(.on-chain), svg.focus .label:not(.on-chain) { opacity: .35; }
+svg.disabled .hatch, svg.disabled .flow { display: none; }
+.preview { fill: color-mix(in srgb, var(--primary-color) 12%, transparent); stroke: var(--primary-color); stroke-width: calc(var(--u) * .5); stroke-dasharray: calc(var(--u) * 1) calc(var(--u) * .6); }
+polyline.preview { fill: none; }
+line.preview { stroke-width: calc(var(--u) * 1.2); }
+line.preview.opening { stroke: var(--tz-cold); }
+.preview-start { fill: var(--primary-color); }
+svg.tool-draw { cursor: crosshair; }
+
+/* --- details --- */
+.details h2 { font-size: 22px; font-weight: 400; margin: 0; }
+.details h3 { font-size: 14px; font-weight: 500; margin: 20px 0 8px; color: var(--tz-muted); text-transform: none; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.sub { display: block; font-size: 13px; color: var(--tz-muted); }
+.strong { display: block; font-weight: 500; }
+.row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 8px; border-radius: 12px; text-align: left; }
+.row .grow { flex: 1; min-width: 0; }
+.row.toggle { margin-bottom: 4px; }
+.switch { width: 36px; height: 20px; border-radius: 10px; background: var(--disabled-color, #bdbdbd); position: relative; flex: none; transition: background .2s; }
+.switch span { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .2s; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
+.switch.on { background: var(--primary-color); }
+.switch.on span { left: 18px; }
+.i-cold { color: var(--tz-cold); }
+.i-warn { color: var(--tz-warn); }
+.muted { color: var(--tz-muted); }
+.status { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 12px; margin: 8px 0; background: color-mix(in srgb, var(--primary-text-color) 5%, transparent); }
+.status.cold { background: var(--tz-cold-soft); }
+.status.cold ha-icon { color: var(--tz-cold); }
+.status.warn ha-icon { color: var(--tz-warn); }
+.status.off, .status.muted { border: 1px dashed var(--divider-color); background: none; color: var(--tz-muted); }
+.status.calm ha-icon { color: var(--tz-muted); }
+.stats { display: flex; gap: 24px; margin: 12px 0; flex-wrap: wrap; }
+.big { font-size: 28px; font-weight: 300; }
+.pill { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border-radius: 14px; border: 1px solid var(--divider-color); font-size: 13px; --mdc-icon-size: 16px; color: var(--tz-muted); }
+.pill.heat { color: var(--primary-text-color); border-color: var(--tz-heat); }
+.pill.heat ha-icon { color: var(--tz-heat); }
+.chain { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.chain .sep { --mdc-icon-size: 18px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips.reached { padding: 0 8px 8px 44px; }
+.settings { margin-top: 20px; padding-top: 8px; border-top: 1px solid var(--divider-color); }
+.legend-item svg { overflow: visible; }
+.legend { display: grid; gap: 6px; margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--divider-color); font-size: 13px; color: var(--tz-muted); --u: 1; }
+.legend-item { display: flex; align-items: center; gap: 10px; }
+.legend-item svg { width: 48px; height: 24px; flex: none; }
+label { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; font-size: 13px; color: var(--tz-muted); }
+select, input[type="number"] {
+  font: inherit; font-size: 15px; color: var(--primary-text-color); background: var(--ha-color-form-background, var(--secondary-background-color));
+  border: 1px solid var(--divider-color); border-radius: 8px; padding: 8px 10px; min-height: 40px;
+}
+input[type="number"] { width: 100px; }
+.inline { display: flex; align-items: center; gap: 8px; color: var(--primary-text-color); }
+`;
+
+customElements.define("thermal-zones-panel", ThermalZonesPanel);

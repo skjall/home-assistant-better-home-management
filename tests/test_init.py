@@ -1,0 +1,187 @@
+"""Setup, the entities, and how they follow the contacts."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.thermal_zones.const import DOMAIN, PANEL_URL, STORAGE_KEY
+from custom_components.thermal_zones.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
+
+from .conftest import FRONT_DOOR, KITCHEN_DOOR, WINDOW, house_dict
+
+
+def cold(hass: HomeAssistant, entry: MockConfigEntry, area: str) -> Any:
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_{area}_cold"
+    )
+    assert entity_id is not None
+    return hass.states.get(entity_id)
+
+
+def switch_id(hass: HomeAssistant, entry: MockConfigEntry) -> str:
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "switch", DOMAIN, f"{entry.entry_id}_active"
+    )
+    assert entity_id is not None
+    return entity_id
+
+
+async def test_setup_adds_a_sensor_per_room_and_the_panel(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
+    assert setup_entry.state is ConfigEntryState.LOADED
+    for area in ("hall", "kitchen", "living", "bedroom"):
+        assert cold(hass, setup_entry, area).state == STATE_OFF
+    assert PANEL_URL in hass.data["frontend_panels"]
+    entity = er.async_get(hass).async_get(cold(hass, setup_entry, "kitchen").entity_id)
+    assert entity is not None
+    assert entity.device_id is not None
+
+
+async def test_the_sensors_follow_the_contacts(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+    assert cold(hass, setup_entry, "kitchen").state == STATE_ON
+    assert cold(hass, setup_entry, "hall").state == STATE_OFF
+
+    hass.states.async_set(KITCHEN_DOOR, "on")
+    await hass.async_block_till_done()
+    bedroom = cold(hass, setup_entry, "bedroom")
+    assert bedroom.state == STATE_ON
+    assert bedroom.attributes["source"] == WINDOW
+    assert bedroom.attributes["path"] == ["kitchen", "hall", "living", "bedroom"]
+    assert bedroom.attributes["doors"] == [KITCHEN_DOOR]
+    assert cold(hass, setup_entry, "hall").attributes["doors"] == [KITCHEN_DOOR]
+
+
+async def test_the_front_door_counts_after_its_delay_exactly(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    hass.states.async_set(FRONT_DOOR, "on")
+    await hass.async_block_till_done()
+    assert cold(hass, setup_entry, "hall").state == STATE_OFF
+
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert cold(hass, setup_entry, "hall").state == STATE_ON
+
+
+async def test_a_deleted_area_makes_its_sensor_unavailable(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
+    ar.async_get(hass).async_delete("bedroom")
+    await hass.async_block_till_done()
+    assert cold(hass, setup_entry, "bedroom").state == STATE_UNAVAILABLE
+
+
+async def test_the_switch_turns_the_calculation_off_and_on(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, hass_storage: dict[str, Any]
+) -> None:
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+    switch = switch_id(hass, setup_entry)
+
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": switch}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == STATE_OFF
+    assert cold(hass, setup_entry, "kitchen").state == STATE_OFF
+    assert hass_storage[STORAGE_KEY]["data"]["enabled"] is False
+
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": switch}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert cold(hass, setup_entry, "kitchen").state == STATE_ON
+
+
+async def test_a_store_that_no_longer_validates_is_retried_not_replaced(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    mock_config_entry: MockConfigEntry,
+    areas: None,
+) -> None:
+    broken = house_dict()
+    broken["doors"][0]["areas"] = ["hall"]
+    hass_storage[STORAGE_KEY] = {"version": 1, "key": STORAGE_KEY, "data": broken}
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert hass_storage[STORAGE_KEY]["data"] == broken
+
+
+async def test_unload_removes_the_panel_and_stops_watching(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
+    assert await hass.config_entries.async_unload(setup_entry.entry_id)
+    await hass.async_block_till_done()
+    assert setup_entry.state is ConfigEntryState.NOT_LOADED
+    assert PANEL_URL not in hass.data["frontend_panels"]
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+
+
+async def test_diagnostics_never_carry_ids_or_the_plan(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+    diagnostics = await async_get_config_entry_diagnostics(hass, setup_entry)
+    text = str(diagnostics)
+    for secret in ("kitchen", "hall", WINDOW, KITCHEN_DOOR):
+        assert secret not in text
+    assert diagnostics["house"]["rooms"][0]["shape"] == "**REDACTED**"
+    assert diagnostics["result"]["affected"]
+
+
+async def test_a_room_taken_off_the_plan_takes_its_device(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, hass_storage: dict[str, Any]
+) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    from custom_components.thermal_zones import async_remove_config_entry_device
+
+    registry = dr.async_get(hass)
+    bedroom_id = (DOMAIN, f"{setup_entry.entry_id}_bedroom")
+
+    def bedroom() -> dr.DeviceEntry | None:
+        return next(
+            (
+                d
+                for d in dr.async_entries_for_config_entry(
+                    registry, setup_entry.entry_id
+                )
+                if bedroom_id in d.identifiers
+            ),
+            None,
+        )
+
+    device = bedroom()
+    assert device is not None
+    assert not await async_remove_config_entry_device(hass, setup_entry, device)
+
+    house = house_dict()
+    house["rooms"] = house["rooms"][:3]
+    house["doors"] = house["doors"][:2]
+    await setup_entry.runtime_data.async_save(house)
+    await hass.async_block_till_done()
+    assert bedroom() is None
+    assert await async_remove_config_entry_device(hass, setup_entry, device)

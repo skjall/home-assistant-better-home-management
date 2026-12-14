@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Ground: the house colour, edge to edge. -->
+  <rect width="512" height="512" fill="#0A7EE8"/>
+
+  <!-- The floor plan in white: outer walls, a window gap on the left, two
+       rooms divided by an inner wall with an open door. -->
+  <path d="M92 206 L92 112 L420 112 L420 400 L92 400 L92 300"
+        fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M276 112 L276 212 M276 300 L276 400"
+        fill="none" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round"/>
+
+  <!-- The medium: cold air coming in through the window and passing the
+       open door into the next room. -->
+  <path d="M40 232 C70 216 96 248 126 232 S182 216 212 232"
+        fill="none" stroke="#9FE2FC" stroke-width="16" stroke-linecap="round"/>
+  <path d="M40 274 C70 258 96 290 126 274 S182 258 212 274"
+        fill="none" stroke="#9FE2FC" stroke-width="16" stroke-linecap="round"/>
+  <path d="M236 256 L352 256 M326 226 L360 256 L326 286"
+        fill="none" stroke="#9FE2FC" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

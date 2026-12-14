@@ -1,0 +1,186 @@
+"""Which rooms the cold reaches.
+
+Pure: no Home Assistant objects, only the house and what the contacts say.
+That keeps the one rule the heating depends on testable without a running
+instance, and makes the panel and the entities read the same result.
+
+The rule: every opening that is open (and has been for its delay) cools its
+room. From there the cold spreads through every door that is open - a door
+without a contact counts as open - into the next room, and on, until no open
+door leads anywhere new.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import StrEnum
+
+from .model import House
+
+
+class ContactState(StrEnum):
+    """What a contact can say, reduced to what the rule needs."""
+
+    OPEN = "open"
+    CLOSED = "closed"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True, slots=True)
+class Contact:
+    """One contact's state, and since when it has been in it."""
+
+    state: ContactState
+    since: datetime
+
+
+class Look(StrEnum):
+    """How a door or opening is shown, decided here so panel and rule agree."""
+
+    OPEN = "open"
+    CLOSED = "closed"
+    PASSAGE = "passage"
+    UNAVAILABLE = "unavailable"
+    MISSING = "missing"
+    NO_SENSOR = "no_sensor"
+
+
+class ProblemKind(StrEnum):
+    """Why something on the plan could not be evaluated as configured."""
+
+    # The entity does not exist (renamed, removed). It counts as closed.
+    MISSING_ENTITY = "missing_entity"
+    # The contact is offline. It counts as closed until it reports again.
+    UNAVAILABLE = "unavailable"
+    # The room, door or opening refers to an area Home Assistant does not have.
+    UNKNOWN_AREA = "unknown_area"
+    # A door or opening names an area that is not placed on the plan.
+    AREA_NOT_ON_PLAN = "area_not_on_plan"
+
+
+@dataclass(frozen=True, slots=True)
+class Problem:
+    """Something the user should look at, tied to the object it is about."""
+
+    kind: ProblemKind
+    object_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class Cause:
+    """How the cold got into a room.
+
+    `source` is the opening; `doors` the doors it passed, in order; `areas` the
+    rooms along the way, ending with the affected room itself.
+    """
+
+    source: str
+    doors: tuple[str, ...]
+    areas: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Result:
+    """Everything the entities and the panel show."""
+
+    enabled: bool
+    affected: dict[str, Cause] = field(default_factory=dict)
+    # Openings that are open but still inside their delay, with the moment they
+    # will start to count. The coordinator re-evaluates at the earliest one.
+    pending: dict[str, datetime] = field(default_factory=dict)
+    problems: tuple[Problem, ...] = ()
+    # Every door and opening by id, as the rule saw it.
+    looks: dict[str, Look] = field(default_factory=dict)
+
+    @property
+    def next_check(self) -> datetime | None:
+        """When the result changes without any contact changing."""
+        return min(self.pending.values(), default=None)
+
+
+def calculate(
+    house: House,
+    contact: Callable[[str], Contact | None],
+    known_areas: set[str],
+    now: datetime,
+) -> Result:
+    """Work out which rooms the cold reaches right now."""
+    problems: list[Problem] = []
+    looks: dict[str, Look] = {}
+    on_plan = set(house.area_ids)
+
+    for room in house.rooms:
+        if room.area_id not in known_areas:
+            problems.append(Problem(ProblemKind.UNKNOWN_AREA, room.area_id))
+
+    def is_open(object_id: str, entity_id: str) -> Contact | None:
+        found = contact(entity_id)
+        if found is None:
+            problems.append(Problem(ProblemKind.MISSING_ENTITY, object_id))
+            looks[object_id] = Look.MISSING
+        elif found.state is ContactState.UNAVAILABLE:
+            problems.append(Problem(ProblemKind.UNAVAILABLE, object_id))
+            looks[object_id] = Look.UNAVAILABLE
+        else:
+            looks[object_id] = Look(found.state.value)
+        return found if found and found.state is ContactState.OPEN else None
+
+    # Doors: which pairs of rooms the cold can pass between.
+    neighbours: dict[str, list[tuple[str, str]]] = {}
+    for door in house.doors:
+        if any(area not in on_plan for area in door.areas):
+            problems.append(Problem(ProblemKind.AREA_NOT_ON_PLAN, door.id))
+            continue
+        if door.entity_id is None:
+            looks[door.id] = Look.PASSAGE
+        elif is_open(door.id, door.entity_id) is None:
+            continue
+        first, second = door.areas
+        neighbours.setdefault(first, []).append((second, door.id))
+        neighbours.setdefault(second, []).append((first, door.id))
+
+    # Openings: where the cold starts.
+    affected: dict[str, Cause] = {}
+    pending: dict[str, datetime] = {}
+    queue: deque[str] = deque()
+    for opening in house.openings:
+        if opening.area_id not in on_plan:
+            problems.append(Problem(ProblemKind.AREA_NOT_ON_PLAN, opening.id))
+            continue
+        if opening.entity_id is None:
+            looks[opening.id] = Look.NO_SENSOR
+            continue
+        found = is_open(opening.id, opening.entity_id)
+        if found is None:
+            continue
+        counts_from = found.since + timedelta(seconds=opening.delay)
+        if counts_from > now:
+            pending[opening.id] = counts_from
+            continue
+        if opening.area_id not in affected:
+            affected[opening.area_id] = Cause(opening.id, (), (opening.area_id,))
+            queue.append(opening.area_id)
+
+    # Breadth first, so every room keeps the shortest way the cold took.
+    while queue:
+        current = queue.popleft()
+        cause = affected[current]
+        for neighbour, door_id in neighbours.get(current, []):
+            if neighbour not in affected:
+                affected[neighbour] = Cause(
+                    cause.source,
+                    (*cause.doors, door_id),
+                    (*cause.areas, neighbour),
+                )
+                queue.append(neighbour)
+
+    return Result(
+        enabled=house.enabled,
+        affected=affected if house.enabled else {},
+        pending=pending if house.enabled else {},
+        problems=tuple(problems),
+        looks=looks,
+    )

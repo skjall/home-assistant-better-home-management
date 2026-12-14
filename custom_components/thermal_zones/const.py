@@ -1,0 +1,22 @@
+"""Constants of the integration."""
+
+from typing import Final
+
+DOMAIN: Final = "thermal_zones"
+
+STORAGE_KEY: Final = DOMAIN
+STORAGE_VERSION: Final = 1
+
+PANEL_URL: Final = "thermal-zones"
+PANEL_ELEMENT: Final = "thermal-zones-panel"
+PANEL_ICON: Final = "mdi:home-thermometer-outline"
+STATIC_URL: Final = "/thermal_zones_static"
+
+# The largest floor plan the panel may store. A drawn plan is a few kilobytes;
+# an exported architect's SVG can be large, but beyond this it almost always
+# carries embedded raster data that the panel would render slowly anyway.
+MAX_SVG_BYTES: Final = 2_000_000
+
+# How long an opening must stay open before it counts, when the user asks for
+# a delay. A front door that someone walks through cools nothing down.
+MAX_DELAY_SECONDS: Final = 3600
