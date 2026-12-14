@@ -155,6 +155,33 @@ function roomWarmth(current, isDark) {
   return Math.round(t * 30);
 }
 
+// The parts of edge a-b that no edge in `others` covers: a wall shared with
+// another room of the same zone is dropped, so the zone reads as one space.
+function uncoveredParts(a, b, others, tol) {
+  const len = dist(a, b);
+  if (!len) return [];
+  const ux = (b[0] - a[0]) / len, uy = (b[1] - a[1]) / len;
+  const along = (p) => (p[0] - a[0]) * ux + (p[1] - a[1]) * uy;
+  const off = (p) => Math.abs((p[0] - a[0]) * uy - (p[1] - a[1]) * ux);
+  const covered = [];
+  for (const [c, d] of others) {
+    if (off(c) > tol || off(d) > tol) continue;  // not on the same line
+    const lo = Math.max(0, Math.min(along(c), along(d))), hi = Math.min(len, Math.max(along(c), along(d)));
+    if (hi - lo > tol) covered.push([lo, hi]);
+  }
+  covered.sort((x, y) => x[0] - y[0]);
+  const parts = [];
+  let at = 0;
+  for (const [lo, hi] of covered) {
+    if (lo > at + tol) parts.push([at, lo]);
+    at = Math.max(at, hi);
+  }
+  if (at < len - tol) parts.push([at, len]);
+  return parts.map(([lo, hi]) => [[a[0] + ux * lo, a[1] + uy * lo], [a[0] + ux * hi, a[1] + uy * hi]]);
+}
+
+const edges = (shape) => shape.map((p, i) => [p, shape[(i + 1) % shape.length]]);
+
 const planUnit = (model) => Math.max(model.plan.width, model.plan.height) / 100;
 
 const uid = (prefix) => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -282,6 +309,19 @@ class ThermalZonesPanel extends HTMLElement {
 
   _openingName(opening) {
     return opening.entity_id ? this._entityName(opening.entity_id) : `${this._areaName(opening.area_id)} – ${this.tr("no_sensor")}`;
+  }
+
+  // Rooms joined by open doors or passages form one zone: area id -> zone id.
+  _zones(model) {
+    const parent = new Map(model.rooms.map((r) => [r.area_id, r.area_id]));
+    const find = (x) => { while (parent.get(x) !== x) x = parent.get(x); return x; };
+    for (const door of model.doors) {
+      const look = this._look(door.id, door.entity_id);
+      if ((look === "open" || look === "passage") && door.areas.every((a) => parent.has(a))) {
+        parent.set(find(door.areas[0]), find(door.areas[1]));
+      }
+    }
+    return new Map([...parent.keys()].map((a) => [a, find(a)]));
   }
 
   _objectType(model, id) {
@@ -500,6 +540,7 @@ class ThermalZonesPanel extends HTMLElement {
     const shaped = model.rooms.filter((r) => r.shape);
     if (shaped.length) parts.push(`<g filter="url(#lift)">${shaped.map((r) => `<polygon class="footprint" points="${r.shape.map((p) => p.join(",")).join(" ")}"/>`).join("")}</g>`);
     const dark = !!this._hass.themes?.darkMode;
+    const zone = this._zones(model);
     for (const room of model.rooms) {
       if (!room.shape) continue;
       const affected = !!st.affected[room.area_id];
@@ -513,9 +554,14 @@ class ThermalZonesPanel extends HTMLElement {
       if (warm) {
         // A warm glow along the inside of the walls: reads as warmth on a
         // dark floor, where a flat orange tint turns brown.
+        // Along the walls of its zone only: where an open door joins two
+        // rooms, the wall between them has no glow.
         const pts = room.shape.map((p) => p.join(",")).join(" ");
         const clip = `clip-${room.area_id}`;
-        parts.push(`<clipPath id="${esc(clip)}"><polygon points="${pts}"/></clipPath><polygon class="glow" clip-path="url(#${esc(clip)})" style="--g:${warm / 30};stroke-width:${unit * 2.4}" points="${pts}"/>`);
+        const mates = model.rooms.filter((o) => o !== room && o.shape && zone.get(o.area_id) === zone.get(room.area_id)).flatMap((o) => edges(o.shape));
+        const d = edges(room.shape).flatMap(([a, b]) => uncoveredParts(a, b, mates, unit * 0.8))
+          .map(([a, b]) => `M${a[0]},${a[1]}L${b[0]},${b[1]}`).join("");
+        if (d) parts.push(`<clipPath id="${esc(clip)}"><polygon points="${pts}"/></clipPath><path class="glow" clip-path="url(#${esc(clip)})" style="--g:${warm / 30};stroke-width:${unit * 2.4}" d="${d}"/>`);
       }
       if (affected) parts.push(`<polygon class="hatch ${st.chain.rooms.has(room.area_id) ? "on-chain" : ""}" points="${room.shape.map((p) => p.join(",")).join(" ")}"/>`);
     }
@@ -1414,7 +1460,7 @@ button.tool.active { background: color-mix(in srgb, var(--primary-color) 16%, va
 .room { fill: color-mix(in srgb, var(--tz-heat) calc(var(--w, 0%) * var(--tz-tint, 1)), var(--tz-floor)); stroke: var(--tz-wall); stroke-width: calc(var(--u) * .6);
   stroke-linejoin: miter; cursor: pointer; transition: opacity .2s, filter .2s; }
 .room.affected { fill: var(--tz-cold-floor); }
-.glow { fill: none; stroke: var(--tz-heat); stroke-opacity: calc(var(--g) * var(--tz-glow, .35)); filter: blur(calc(var(--u) * .6px)); pointer-events: none; }
+.glow { fill: none; stroke-linecap: square; stroke: var(--tz-heat); stroke-opacity: calc(var(--g) * var(--tz-glow, .35)); filter: blur(calc(var(--u) * .6px)); pointer-events: none; }
 svg.focus .glow { opacity: .35; }
 :host([dark]) { --tz-tint: .45; --tz-glow: .8; }
 .room.source { fill: color-mix(in srgb, var(--tz-cold) 38%, var(--tz-floor)); }
