@@ -13,6 +13,8 @@
 const GRID = 10;
 const SNAP = 12;
 const DOOR_PROBE = 18;
+// Screen pixels between two dimension chains along the same wall.
+const DIM_ROW_PX = 34;
 const CONTACT_CLASSES = new Set(["door", "window", "opening", "garage_door"]);
 
 const ICON = {
@@ -1156,27 +1158,35 @@ class ThermalZonesPanel extends HTMLElement {
     return [this._wallHalf(prev, room, model, nearCorner(prev, wall[0])), this._wallHalf(next, room, model, nearCorner(next, wall[1]))];
   }
 
-  // Every wall of a room with doors, windows or radiators on it, as one
-  // chain inside the room: face, each of them, face.
+  // Every wall of a room with doors, windows or radiators on it, dimensioned
+  // inside the room as drawings do: one chain per kind, each in its own
+  // row - doors and windows nearest the wall, radiators beyond - so that
+  // things overlapping on a wall never share a chain.
   _dimsForRoomWalls(room, model) {
     if (!this._hasScale() || !room.shape) return "";
     const tol = planUnit(model) * 0.8;
-    const lines = [...model.doors.filter((d) => d.areas.includes(room.area_id)), ...model.openings.filter((o) => o.area_id === room.area_id),
-      ...(model.radiators || []).filter((h) => h.area_id === room.area_id)]
-      .map((o) => o.line).filter(Boolean);
+    const kinds = [
+      [...model.doors.filter((d) => d.areas.includes(room.area_id)), ...model.openings.filter((o) => o.area_id === room.area_id)],
+      (model.radiators || []).filter((h) => h.area_id === room.area_id),
+    ].map((list) => list.map((o) => o.line).filter(Boolean));
     let out = "";
     for (const wall of edges(room.shape)) {
       const w = alongWall(wall[0], wall[1]);
-      const on = lines.filter((l) => l.every((q) => w.off(q) < tol && w.at(q) > -tol && w.at(q) < w.len + tol));
-      if (!on.length) continue;
       const [i0, i1] = this._cornerInsets(room, wall, model);
-      const points = [w.point(i0), w.point(w.len - i1), ...on.flat()].sort((p, q) => w.at(p) - w.at(q));
-      const kept = points.filter((q, k) => k === 0 || dist(q, points[k - 1]) > this._screen(1));
       const n = normal(wall[0], wall[1]).map((v) => v * this._insideSide(wall[0], wall[1], room.area_id, model));
-      out += this._dimChain(kept, n);
+      let row = 0;
+      for (const lines of kinds) {
+        const on = lines.filter((l) => l.every((q) => w.off(q) < tol && w.at(q) > -tol && w.at(q) < w.len + tol));
+        if (!on.length) continue;
+        const points = [w.point(i0), w.point(w.len - i1), ...on.flat()].sort((p, q) => w.at(p) - w.at(q));
+        const kept = points.filter((q, k) => k === 0 || dist(q, points[k - 1]) > this._screen(1));
+        out += this._dimChain(kept, n, 14 + row * DIM_ROW_PX);
+        row++;
+      }
     }
     return out;
   }
+
 
   // The parts of a room's wall no other room shares: outer wall there,
   // inner wall elsewhere.
