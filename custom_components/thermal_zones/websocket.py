@@ -56,6 +56,11 @@ def result_to_dict(result: Result) -> dict[str, Any]:
             }
             for area, t in result.temperatures.items()
         },
+        "thermostats": {
+            entity_id: {"target": t.target, "heating": t.heating, "off": t.off}
+            for entity_id, t in result.thermostats.items()
+        },
+        "radiators": dict(result.radiators),
     }
 
 

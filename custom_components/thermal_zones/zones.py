@@ -75,6 +75,15 @@ class Problem:
 
 
 @dataclass(frozen=True, slots=True)
+class Thermostat:
+    """How a heating thermostat is set and whether it heats right now."""
+
+    target: float | None
+    heating: bool
+    off: bool
+
+
+@dataclass(frozen=True, slots=True)
 class Reading:
     """What a room measures, as the coordinator read it from Home Assistant.
 
@@ -87,6 +96,11 @@ class Reading:
     missing: tuple[str, ...] = ()
     # The temperature sensor read, if any.
     sources: tuple[str, ...] = ()
+    # Each heater of the room by entity id, as it is set.
+    thermostats: Mapping[str, Thermostat] = field(default_factory=dict)
+    # Each radiator in the room by id, with the thermostat that drives it:
+    # its own, else the room's when the room has exactly one.
+    radiators: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +138,10 @@ class Result:
     # Every door and opening by id, as the rule saw it.
     looks: dict[str, Look] = field(default_factory=dict)
     temperatures: dict[str, Temperature] = field(default_factory=dict)
+    # Every heater on the plan by entity id: its setting and whether it heats.
+    thermostats: dict[str, Thermostat] = field(default_factory=dict)
+    # Every radiator by id, with the thermostat that drives it.
+    radiators: dict[str, str] = field(default_factory=dict)
 
     @property
     def next_check(self) -> datetime | None:
@@ -220,6 +238,16 @@ def calculate(
         pending=pending if house.enabled else {},
         problems=tuple(problems),
         looks=looks,
+        thermostats={
+            entity_id: thermostat
+            for reading in (readings or {}).values()
+            for entity_id, thermostat in reading.thermostats.items()
+        },
+        radiators={
+            radiator_id: entity_id
+            for reading in (readings or {}).values()
+            for radiator_id, entity_id in reading.radiators.items()
+        },
     )
 
 

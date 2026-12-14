@@ -209,6 +209,29 @@ async def test_rooms_read_their_sensor_and_heating_and_report_what_is_missing(
     kitchen = coordinator.data.temperatures["kitchen"]
     assert kitchen.value == 22.5
     assert kitchen.heaters == ("climate.kitchen_radiator",)
+    thermostat = coordinator.data.thermostats["climate.kitchen_radiator"]
+    assert (thermostat.target, thermostat.heating, thermostat.off) == (
+        None,
+        False,
+        False,
+    )
+
+    # How it is set and whether it heats comes with every state change.
+    hass.states.async_set(
+        "climate.kitchen_radiator",
+        "heat",
+        {
+            "hvac_modes": ["off", "heat"],
+            "current_temperature": 21.0,
+            "temperature": 22.0,
+            "hvac_action": "heating",
+        },
+    )
+    await hass.async_block_till_done()
+    thermostat = coordinator.data.thermostats["climate.kitchen_radiator"]
+    assert (thermostat.target, thermostat.heating) == (22.0, True)
+    # The kitchen radiator is driven by the kitchen's one thermostat.
+    assert coordinator.data.radiators == {"h_kitchen": "climate.kitchen_radiator"}
 
     # The sensor is watched: a new value is picked up without anything else.
     hass.states.async_set("sensor.kitchen_temperature", "19")

@@ -140,14 +140,21 @@ function windowSymbol(look, a, b, unit, wall = 0) {
 
 // A radiator: a ribbed panel on the inner side of the wall, glowing while it
 // heats. `side` (1 or -1) points into its room.
-function radiatorSymbol(heating, a, b, unit, side) {
+// `wall` is the thickness of the wall drawn behind it: the panel stands in front of its face.
+// Where a radiator stands in front of its wall: `inset` from the wall line to
+// its back, `depth` from back to front.
+const radiatorBody = (unit, wall) => ({ inset: Math.max(unit * 0.5, wall / 2 + unit * 0.3), depth: unit * 1.6 });
+
+function radiatorSymbol(heating, a, b, unit, side, wall = 0) {
   const n = normal(a, b);
-  const depth = unit * 1.6, inset = unit * 0.5;
+  const { depth, inset } = radiatorBody(unit, wall);
   const at = (p, k) => [p[0] + n[0] * side * k, p[1] + n[1] * side * k];
   const [a0, b0, b1, a1] = [at(a, inset), at(b, inset), at(b, inset + depth), at(a, inset + depth)];
   const len = dist(a, b);
   const ribs = Math.max(2, Math.round(len / (unit * 1.6)));
-  let out = `<polygon class="radiator ${heating ? "heating" : ""}" points="${[a0, b0, b1, a1].map((q) => q.join(",")).join(" ")}" style="stroke-width:${unit * 0.3}"/>`;
+  // While it heats, warmth spreads into the room in front of it.
+  let out = heating ? `<polygon class="radiator-warmth" filter="url(#warmth)" points="${[a0, b0, at(b, inset + depth * 3), at(a, inset + depth * 3)].map((q) => q.join(",")).join(" ")}"/>` : "";
+  out += `<polygon class="radiator ${heating ? "heating" : ""}" points="${[a0, b0, b1, a1].map((q) => q.join(",")).join(" ")}" style="stroke-width:${unit * 0.3}"/>`;
   for (let i = 1; i < ribs; i++) {
     const t = i / ribs;
     const p = [a0[0] + (b0[0] - a0[0]) * t, a0[1] + (b0[1] - a0[1]) * t];
@@ -268,6 +275,42 @@ const cmToMetres = (cm) => cm / 100;
 
 // A typed number; a decimal comma counts like a point.
 const parseNumber = (value) => parseFloat(String(value).replace(",", "."));
+
+// Where a tag of tw x th goes beside the segment a-b: in front of it on its
+// `side` if free, else slid along the wall or a row further in, or straight
+// behind an outer wall; never outside `shape`, its room, unless outside every
+// room. Returns the centre and whether it had to move away.
+function placeTag({ a, b, side, wall, inFront, tw, th, taken, shape, outlines }) {
+  const n = normal(a, b), m = mid(a, b);
+  const along = dist(a, b) || 1;
+  const u = [(b[0] - a[0]) / along, (b[1] - a[1]) / along];
+  const put = (k, depth) => [m[0] + u[0] * k * tw + n[0] * side * depth, m[1] + u[1] * k * tw + n[1] * side * depth];
+  const corners = (c) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [c[0] + i * tw / 2, c[1] + j * th / 2]);
+  const inRoom = (c) => !shape || corners(c).every((q) => inside(q, shape));
+  const outside = (c) => corners(c).every((q) => !outlines.some((sh) => inside(q, sh)));
+  const overlap = (c) => taken.reduce((sum, bx) => sum
+    + Math.max(0, (tw + bx[2]) / 2 - Math.abs(c[0] - bx[0])) * Math.max(0, (th + bx[3]) / 2 - Math.abs(c[1] - bx[1])), 0);
+  const steps = [0, 0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2];
+  const front = put(0, inFront);
+  const inside_ = [];
+  for (let row = 0; row <= 3; row++) for (const k of steps) inside_.push(put(k, inFront + row * th * 1.3));
+  const roomy = inside_.filter(inRoom);
+  // Straight behind it only: beside an inner wall that would be the next room.
+  const behind = [0, 0.5, -0.5].flatMap((k) => [0, 1].map((row) => put(k, -(wall / 2 + th * (0.9 + row * 1.3))))).filter(outside);
+  const near = [...roomy.slice(0, 5), ...behind];
+  const c = near.find((q) => !overlap(q)) || roomy.find((q) => !overlap(q))
+    || [...roomy].sort((x, y) => overlap(x) - overlap(y))[0] || front;
+  return { c, moved: dist(c, front) > th * 1.2 && dist(c, m) > inFront + th };
+}
+
+// Is point q inside the polygon `shape`?
+function inside(q, shape) {
+  let hit = false;
+  for (const [a, b] of edges(shape)) {
+    if ((a[1] > q[1]) !== (b[1] > q[1]) && q[0] < a[0] + (q[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])) hit = !hit;
+  }
+  return hit;
+}
 
 // What can be selected and edited, and where each kind lives in the house.
 const KINDS = {
@@ -442,14 +485,14 @@ class ThermalZonesPanel extends HTMLElement {
   // their live state (heating, target) is looked up here, for display.
   _roomClimate(areaId) {
     const t = this._result?.temperatures?.[areaId] || { value: null, estimated: false, heaters: [] };
-    const heaters = t.heaters.map((id) => this._hass.states[id]).filter(Boolean);
-    const first = heaters[0] || null;
+    // How its heaters are set and whether they heat, as the backend read them.
+    const set = t.heaters.map((id) => this._result?.thermostats?.[id]).filter(Boolean);
     return {
-      entityId: first?.entity_id || null,
+      entityId: t.heaters[0] || null,
       current: t.value,
       estimated: t.estimated,
-      target: first?.attributes.temperature ?? null,
-      heating: heaters.some((h) => h.attributes.hvac_action === "heating"),
+      target: set[0]?.target ?? null,
+      heating: set.some((h) => h.heating),
       unit: "°C",
     };
   }
@@ -621,6 +664,7 @@ class ThermalZonesPanel extends HTMLElement {
       <pattern id="gridpat" width="${GRID * unit / 10 * 5}" height="${GRID * unit / 10 * 5}" patternUnits="userSpaceOnUse">
         <path d="M ${GRID * unit / 10 * 5} 0 L 0 0 0 ${GRID * unit / 10 * 5}" class="grid-line" style="stroke-width:${unit * 0.15}"/>
       </pattern>
+      <filter id="warmth" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${unit * 1.4}"/></filter>
       <filter id="lift" x="-10%" y="-10%" width="120%" height="125%">
         <feGaussianBlur in="SourceAlpha" stdDeviation="${unit * 1.2}"/>
         <feOffset dy="${unit * 0.5}" result="b"/>
@@ -730,22 +774,40 @@ class ThermalZonesPanel extends HTMLElement {
       else if (state === "missing") parts.push(this._badge(m, ICON.problem, "badge warn", unit));
     }
 
+    const radiatorTags = [];
     for (const radiator of model.radiators || []) {
       if (!radiator.line) continue;
       const [a, b] = radiator.line;
-      const heater = radiator.entity_id ? this._hass.states[radiator.entity_id] : null;
+      // How it is set and whether it heats, as the backend read it.
+      const driver = this._result?.radiators?.[radiator.id];
+      const thermostat = driver ? this._result?.thermostats?.[driver] : null;
       const side = this._insideSide(a, b, radiator.area_id, model);
       const missing = st.problems.has(radiator.id);
       const extra = this._isSelected("radiator", radiator.id) ? "selected" : "";
-      parts.push(`<g class="sym ${extra}"><title>${esc(radiator.entity_id ? this._entityName(radiator.entity_id) : this.tr("radiator"))}</title>${radiatorSymbol(heater?.attributes.hvac_action === "heating", a, b, unit, side)}</g>`);
+      const wall = this._drawnWall(radiator.line, model);
+      parts.push(`<g class="sym ${extra}"><title>${esc(radiator.entity_id ? this._entityName(radiator.entity_id) : this.tr("radiator"))}</title>${radiatorSymbol(!!thermostat?.heating, a, b, unit, side, wall)}</g>`);
+      const room = model.rooms.find((x) => x.area_id === radiator.area_id && x.shape);
+      if (thermostat) radiatorTags.push({ thermostat, line: [a, b], side, wall, shape: room?.shape });
       parts.push(`<line class="hit" data-type="radiator" data-id="${esc(radiator.id)}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
       if (missing) parts.push(this._badge(mid(a, b), ICON.problem, "badge warn", unit));
     }
 
-    // Labels last, so nothing covers them.
+    // Labels last, so nothing covers them; radiator tags keep clear of room labels.
+    const labelBoxes = [];
     for (const room of model.rooms) {
       const center = this._roomCenter(model, room.area_id);
-      if (center && room.shape) parts.push(this._label(room, center, st, unit));
+      if (!center || !room.shape) continue;
+      parts.push(this._label(room, center, st, unit));
+      labelBoxes.push(this._labelBox(room, center));
+    }
+    // Each tag in turn: the boxes taken so far are the labels and the tags before it.
+    const taken = [...labelBoxes];
+    const outlines = shaped.map((x) => x.shape);
+    for (const tag of radiatorTags) {
+      const drawn = this._radiatorTag(tag, unit, taken, outlines);
+      if (!drawn) continue;
+      parts.push(drawn.html);
+      taken.push(drawn.box);
     }
 
     // Handles of the selected object while editing: ends of a wall object,
@@ -789,6 +851,39 @@ class ThermalZonesPanel extends HTMLElement {
       <foreignObject x="${size * 0.18}" y="${size * 0.18}" width="${size * 0.64}" height="${size * 0.64}">
         <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="${icon}" style="--mdc-icon-size:100%;width:100%;height:100%;display:flex"></ha-icon>
       </foreignObject></g>`;
+  }
+
+  // Beside a radiator, in its room: what it is set to, and a flame while it heats.
+  // Beside a radiator: what it is set to, and a flame while it heats. Placed
+  // clear of `taken` boxes; returns its markup and the box it takes, or null.
+  _radiatorTag({ thermostat, line: [a, b], side, wall, shape }, unit, taken, outlines) {
+    const font = this._screen(12);
+    const target = thermostat.off ? this.tr("off") : thermostat.target === null ? "" : `${this._num(thermostat.target, Number.isInteger(thermostat.target) ? 0 : 1)}°`;
+    if (!target && !thermostat.heating) return null;
+    const tw = font * (target.length * 0.6 + (thermostat.heating ? 2 : 0.8)), th = font * 1.4;
+    const { inset, depth } = radiatorBody(unit, wall);
+    const spot = placeTag({ a, b, side, wall, inFront: inset + depth + th * 0.8, tw, th, taken, shape, outlines });
+    const m = mid(a, b);
+    // Moved away from its radiator: a fine line leads back to it.
+    const lead = spot.moved ? `<line class="rad-lead" x1="${m[0]}" y1="${m[1]}" x2="${spot.c[0]}" y2="${spot.c[1]}" style="stroke-width:${this._screen(1)}"/>` : "";
+    const state = thermostat.heating ? "heating" : thermostat.off ? "off" : "idle";
+    const w = font * 6, h = font * 1.8;
+    return {
+      box: [spot.c[0], spot.c[1], tw, th],
+      html: `${lead}<foreignObject class="label-fo" x="${spot.c[0] - w / 2}" y="${spot.c[1] - h / 2}" width="${w}" height="${h}" pointer-events="none">
+      <div xmlns="http://www.w3.org/1999/xhtml" class="rad-tag ${state}" style="font-size:${font}px">
+        ${thermostat.heating ? `<ha-icon icon="${ICON.heat}"></ha-icon>` : ""}<span>${esc(target)}</span>
+      </div></foreignObject>`,
+    };
+  }
+
+  // Where a room label sits and how big it is: [x, y, width, height].
+  _labelBox(room, center) {
+    const font = this._screen(12.5);
+    const climate = this._roomClimate(room.area_id);
+    const temp = climate.current !== null ? 6 : 0;
+    const width = Math.max(this._areaName(room.area_id).length * 0.9 * 0.58, temp * 1.2 * 0.6) * font + font * 0.6;
+    return [center[0], center[1], width, font * (temp ? 2.6 : 1.3)];
   }
 
   _label(room, center, st, unit) {
@@ -2189,6 +2284,15 @@ g.import .selected { stroke: var(--primary-color) !important; stroke-width: 3px;
 .sym .pane.nosensor { stroke-linecap: round; }
 .sym .window-open { stroke: var(--tz-cold); }
 .sym .radiator { fill: color-mix(in srgb, var(--primary-text-color) 8%, var(--card-background-color)); stroke: var(--tz-wall); }
+.radiator-warmth { fill: color-mix(in srgb, var(--tz-heat) 45%, transparent); stroke: none; }
+.rad-tag { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.rad-tag > * { display: inline-flex; }
+.rad-tag { gap: .2em; font-variant-numeric: tabular-nums; font-weight: 500; color: var(--primary-text-color); }
+.rad-tag ha-icon { --mdc-icon-size: 1.15em; color: var(--tz-muted); }
+.rad-tag.heating ha-icon { color: var(--tz-heat); }
+.rad-tag.off { color: var(--tz-muted); }
+.rad-lead { stroke: var(--tz-muted); stroke-dasharray: 2 2; pointer-events: none; }
+.rad-tag span { padding: 0 .3em; border-radius: .25em; background: color-mix(in srgb, var(--tz-floor) 80%, transparent); }
 .sym .radiator.heating { fill: color-mix(in srgb, var(--tz-heat) 55%, var(--card-background-color)); stroke: var(--tz-heat); }
 .sym .rib { stroke: var(--tz-wall); stroke-linecap: butt; }
 .sym.selected .radiator, .sym.selected .rib { stroke: var(--tz-select); }

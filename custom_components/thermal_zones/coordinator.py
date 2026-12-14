@@ -26,7 +26,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, STORAGE_KEY, STORAGE_VERSION
 from .model import House, Room, house_from_dict, house_to_dict
 from .svg import clean_or_raise
-from .zones import Contact, ContactState, Reading, Result, calculate
+from .zones import Contact, ContactState, Reading, Result, Thermostat, calculate
 
 if TYPE_CHECKING:
     from . import ThermalZonesConfigEntry
@@ -193,6 +193,24 @@ class ThermalZonesCoordinator(DataUpdateCoordinator[Result]):
             heaters=tuple(h.entity_id for h in found),
             missing=tuple(missing),
             sources=(sensor,) if sensor else (),
+            thermostats={
+                h.entity_id: Thermostat(
+                    target=_number(h.attributes.get("temperature")),
+                    heating=h.attributes.get("hvac_action") == "heating",
+                    off=h.state == "off",
+                )
+                for h in found
+            },
+            radiators={
+                h.id: driver
+                for h in self.house.radiators
+                if h.area_id == room.area_id
+                and (
+                    driver := h.entity_id
+                    or (found[0].entity_id if len(found) == 1 else None)
+                )
+                and states.get(driver) is not None
+            },
         )
 
     def _schedule(self, when: datetime | None) -> None:

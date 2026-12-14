@@ -48,7 +48,10 @@ def _anonymise(value: Any, alias: _Pseudonyms) -> Any:
                 isinstance(i, str) for i in item
             ):
                 out[key] = [alias(i) for i in item]
-            elif key in ("affected", "pending", "looks", "temperatures"):
+            elif key == "radiators" and isinstance(item, dict):
+                # Radiator id -> thermostat entity id: both are names from the house.
+                out[key] = {alias(k): alias(v) for k, v in item.items()}
+            elif key in ("affected", "pending", "looks", "temperatures", "thermostats"):
                 out[key] = {alias(k): _anonymise(v, alias) for k, v in item.items()}
             else:
                 out[key] = _anonymise(item, alias)
