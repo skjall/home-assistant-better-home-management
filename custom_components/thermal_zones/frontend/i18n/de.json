@@ -69,5 +69,6 @@
   "heating_title": "Heizung",
   "no_sensor": "Ohne Sensor",
   "legend_no_sensor": "Fenster ohne Sensor",
-  "legend_warm": "Raumtemperatur {from}–{to} °C"
+  "legend_warm": "Raumtemperatur {from}–{to} °C",
+  "search": "Suchen …"
 }

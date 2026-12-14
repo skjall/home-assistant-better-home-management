@@ -183,6 +183,8 @@ class ThermalZonesPanel extends HTMLElement {
 
   // Home Assistant sets these. hass changes on every state change anywhere,
   // so rendering waits until something the plan shows has changed.
+  _choices = new Map();
+
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
@@ -816,37 +818,36 @@ class ThermalZonesPanel extends HTMLElement {
 
   _renderEditDetails(model) {
     const sel = this._selected;
-    const areaOptions = (current, exclude = []) => {
-      const areas = Object.values(this._hass.areas || {}).sort((a, b) => a.name.localeCompare(b.name));
-      return `<option value="">${esc(this.tr("no_area"))}</option>` + areas
+    // Choices as data; choice() decides how they are offered.
+    const areaOptions = (current, exclude = []) => [{ value: "", label: this.tr("no_area") },
+      ...Object.values(this._hass.areas || {}).sort((a, b) => a.name.localeCompare(b.name))
         .filter((a) => a.area_id === current || !exclude.includes(a.area_id))
-        .map((a) => `<option value="${esc(a.area_id)}" ${a.area_id === current ? "selected" : ""}>${esc(a.name)}</option>`).join("");
-    };
+        .map((a) => ({ value: a.area_id, label: a.name }))];
     const sensorOptions = (current, preferArea, allowPassage) => {
       const contacts = this._contacts();
-      const near = contacts.filter((s) => preferArea.includes(this._entityArea(s.entity_id)));
-      const rest = contacts.filter((s) => !near.includes(s));
-      const opt = (s) => `<option value="${esc(s.entity_id)}" ${s.entity_id === current ? "selected" : ""}>${esc(this._entityName(s.entity_id))}</option>`;
-      const missing = current && !this._hass.states[current] ? `<option value="${esc(current)}" selected>${esc(current)}</option>` : "";
-      return `<option value="" ${!current ? "selected" : ""}>${esc(this.tr(allowPassage ? "passage" : "no_sensor"))}</option>${missing}
-        ${near.length ? `<optgroup label="${esc(preferArea.map((a) => this._areaName(a)).join(", "))}">${near.map(opt).join("")}</optgroup>` : ""}
-        <optgroup label="…">${rest.map(opt).join("")}</optgroup>`;
+      // The contacts of the rooms involved come first.
+      const near = contacts.filter((st) => preferArea.includes(this._entityArea(st.entity_id)));
+      const rest = contacts.filter((st) => !near.includes(st));
+      const missing = current && !this._hass.states[current] ? [{ value: current, label: current }] : [];
+      return [{ value: "", label: this.tr(allowPassage ? "passage" : "no_sensor") }, ...missing,
+        ...[...near, ...rest].map((st) => ({ value: st.entity_id, label: this._entityName(st.entity_id) }))];
     };
+    const choice = (field, options, current) => this._choice(field, options, current);
 
     if (sel?.type === "room" || sel?.type === "shape") {
       const room = sel.type === "room" ? model.rooms.find((r) => r.area_id === sel.id) : null;
       const used = model.rooms.map((r) => r.area_id);
       return `<div class="head"><h2>${esc(this.tr("room"))}</h2></div>
-        <label>${esc(this.tr("area"))}<select data-field="room-area">${areaOptions(room?.area_id || "", used)}</select></label>
+        <label>${esc(this.tr("area"))}${choice("room-area", areaOptions(room?.area_id || "", used), room?.area_id || "")}</label>
         ${room ? `<button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>` : ""}`;
     }
     if (sel?.type === "door") {
       const door = model.doors.find((d) => d.id === sel.id);
       if (door) {
         return `<div class="head"><h2>${esc(this.tr("door"))}</h2></div>
-          <label>${esc(this.tr("between"))}<select data-field="door-a">${areaOptions(door.areas[0])}</select></label>
-          <label>&nbsp;<select data-field="door-b">${areaOptions(door.areas[1])}</select></label>
-          <label>${esc(this.tr("sensor"))}<select data-field="door-sensor">${sensorOptions(door.entity_id, door.areas, true)}</select></label>
+          <label>${esc(this.tr("between"))}${choice("door-a", areaOptions(door.areas[0]), door.areas[0])}</label>
+          <label>&nbsp;${choice("door-b", areaOptions(door.areas[1]), door.areas[1])}</label>
+          <label>${esc(this.tr("sensor"))}${choice("door-sensor", sensorOptions(door.entity_id, door.areas, true), door.entity_id || "")}</label>
           <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
       }
     }
@@ -854,8 +855,8 @@ class ThermalZonesPanel extends HTMLElement {
       const opening = model.openings.find((o) => o.id === sel.id);
       if (opening) {
         return `<div class="head"><h2>${esc(this.tr("opening"))}</h2></div>
-          <label>${esc(this.tr("area"))}<select data-field="opening-area">${areaOptions(opening.area_id)}</select></label>
-          <label>${esc(this.tr("sensor"))}<select data-field="opening-sensor">${sensorOptions(opening.entity_id, [opening.area_id], false)}</select></label>
+          <label>${esc(this.tr("area"))}${choice("opening-area", areaOptions(opening.area_id), opening.area_id)}</label>
+          <label>${esc(this.tr("sensor"))}${choice("opening-sensor", sensorOptions(opening.entity_id, [opening.area_id], false), opening.entity_id || "")}</label>
           <label>${esc(this.tr("delay"))}<span class="inline"><input type="number" min="0" max="${this._maxDelay}" step="5" data-field="opening-delay" value="${opening.delay}"> ${esc(this.tr("seconds"))}</span></label>
           <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
       }
@@ -1034,10 +1035,32 @@ class ThermalZonesPanel extends HTMLElement {
     this._render();
   }
 
+  // Up to five choices are a dropdown; more are typed with suggestions,
+  // because a long list is faster to search than to scroll.
+  _choice(field, options, current) {
+    if (options.length <= 5) {
+      return `<select data-field="${field}">${options.map((o) => `<option value="${esc(o.value)}" ${o.value === current ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
+    }
+    // Labels must be unique to map back to a value.
+    const seen = new Map();
+    for (const o of options) seen.set(o.label, (seen.get(o.label) || 0) + 1);
+    const shown = options.map((o) => ({ ...o, label: seen.get(o.label) > 1 ? `${o.label} (${o.value})` : o.label }));
+    this._choices.set(field, shown);
+    const now = shown.find((o) => o.value === current);
+    const list = `tz-list-${field}`;
+    return `<input type="text" class="choice" data-field="${field}" list="${list}" value="${esc(now?.label ?? "")}" autocomplete="off" placeholder="${esc(this.tr("search"))}" onfocus="this.select()">
+      <datalist id="${list}">${shown.map((o) => `<option value="${esc(o.label)}"></option>`).join("")}</datalist>`;
+  }
+
   _onChange(e) {
     const field = e.target.dataset?.field;
     if (!field || !this._editing) return;
-    const value = e.target.value;
+    let value = e.target.value;
+    if (e.target.classList.contains("choice")) {
+      const hit = (this._choices.get(field) || []).find((o) => o.label === value);
+      if (!hit) { this._render(); return; }  // typed something that is not a choice: back to what it was
+      value = hit.value;
+    }
     const sel = this._selected;
     this._change((m) => {
       if (field === "room-area") {
@@ -1437,7 +1460,7 @@ svg.tool-draw { cursor: crosshair; }
 .legend-item { display: flex; align-items: center; gap: 10px; }
 .legend-item svg { width: 48px; height: 24px; flex: none; }
 label { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; font-size: 13px; color: var(--tz-muted); }
-select, input[type="number"] {
+select, input[type="number"], input.choice {
   font: inherit; font-size: 15px; color: var(--primary-text-color); background: var(--ha-color-form-background, var(--secondary-background-color));
   border: 1px solid var(--divider-color); border-radius: 8px; padding: 8px 10px; min-height: 40px;
 }
