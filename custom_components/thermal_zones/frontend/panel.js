@@ -341,6 +341,8 @@ class ThermalZonesPanel extends HTMLElement {
     this._selected = null;
     this._tool = "select";
     this._undo = [];
+    // Per wall object: the side whose gap was typed last ("left" or "right").
+    this._anchors = new Map();
     this._redo = [];
     this._gesture = null;
     this._polygon = null;
@@ -1602,6 +1604,8 @@ class ThermalZonesPanel extends HTMLElement {
       if (dist(raw, g.start) < unit * 0.4) return;
       g.moved = true;
       this._undo.push(clone(g.orig));
+      // Placed by hand now: a typed gap no longer holds it.
+      this._anchors.delete(g.sel.id);
       this._redo = [];
     }
     const d = [this._gridSnap(raw[0] - g.start[0]), this._gridSnap(raw[1] - g.start[1])];
@@ -1890,6 +1894,8 @@ class ThermalZonesPanel extends HTMLElement {
       // From the face of the wall it meets, and no further than the other face.
       if (units === null || !wall || units + width > w.len - inset[0] - inset[1] + 0.01) { this._refuseInput(); return; }
       const start = field === "seg-left" ? inset[0] + units : w.len - inset[1] - units - width;
+      // The side last typed is where it stays when its width changes.
+      this._anchors.set(sel.id, field === "seg-left" ? "left" : "right");
       this._change((m) => {
         const o = this._objectOf(m, sel);
         // Keep which end is which: a door's ends say where it hinges.
@@ -1907,10 +1913,19 @@ class ThermalZonesPanel extends HTMLElement {
         const obj = this._objectOf(m, sel);
         if (!obj) return;
         if (field === "seg-width") {
-          // Around its middle, on its wall and no further than its corners.
+          // Held at the side whose gap was typed last, else around its middle;
+          // on its wall and no further than its corners.
           // A typed width is the real one: it is locked from then on.
-          const wall = this._wallOf(obj.line, m) || obj.line;
-          obj.line = sameWay(obj.line, segmentOnWall(wall, mid(...obj.line), units));
+          const anchor = this._anchors.get(sel.id);
+          const { wall, w } = this._wallFrame(obj.line, m);
+          if (anchor && wall) {
+            const ts = obj.line.map((q) => w.at(q));
+            const lo = anchor === "left" ? Math.min(...ts) : Math.max(...ts) - units;
+            const from = Math.max(0, Math.min(w.len - units, lo));
+            obj.line = sameWay(obj.line, [w.point(from), w.point(from + Math.min(units, w.len))]);
+          } else {
+            obj.line = sameWay(obj.line, segmentOnWall(this._wallOf(obj.line, m) || obj.line, mid(...obj.line), units));
+          }
           obj.width_locked = true;
         } else {
           const [x0, y0, x1, y1] = rectOf(obj.shape);
