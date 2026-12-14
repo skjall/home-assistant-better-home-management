@@ -70,5 +70,6 @@
   "no_sensor": "Ohne Sensor",
   "legend_no_sensor": "Fenster ohne Sensor",
   "legend_warm": "Raumtemperatur {from}–{to} °C",
-  "search": "Suchen …"
+  "search": "Suchen …",
+  "no_match": "Kein Treffer"
 }

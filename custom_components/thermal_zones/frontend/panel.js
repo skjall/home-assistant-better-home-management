@@ -364,6 +364,9 @@ class ThermalZonesPanel extends HTMLElement {
     this._svg.addEventListener("click", (e) => this._onPlanClick(e));
     root.addEventListener("click", (e) => this._onAction(e));
     root.addEventListener("change", (e) => this._onChange(e));
+    for (const type of ["focusin", "focusout", "input", "keydown", "pointerdown"]) {
+      root.addEventListener(type, (e) => this._onAcEvent(e));
+    }
     root.querySelector('input[type="file"]').addEventListener("change", (e) => this._onFile(e));
     this._keys = (e) => this._onKey(e);
     window.addEventListener("keydown", this._keys);
@@ -1041,26 +1044,81 @@ class ThermalZonesPanel extends HTMLElement {
     if (options.length <= 5) {
       return `<select data-field="${field}">${options.map((o) => `<option value="${esc(o.value)}" ${o.value === current ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
     }
-    // Labels must be unique to map back to a value.
-    const seen = new Map();
-    for (const o of options) seen.set(o.label, (seen.get(o.label) || 0) + 1);
-    const shown = options.map((o) => ({ ...o, label: seen.get(o.label) > 1 ? `${o.label} (${o.value})` : o.label }));
-    this._choices.set(field, shown);
-    const now = shown.find((o) => o.value === current);
-    const list = `tz-list-${field}`;
-    return `<input type="text" class="choice" data-field="${field}" list="${list}" value="${esc(now?.label ?? "")}" autocomplete="off" placeholder="${esc(this.tr("search"))}" onfocus="this.select()">
-      <datalist id="${list}">${shown.map((o) => `<option value="${esc(o.label)}"></option>`).join("")}</datalist>`;
+    this._choices.set(field, options);
+    const now = options.find((o) => o.value === current);
+    return `<div class="ac"><input type="text" class="choice" data-field="${field}" data-current="${esc(current ?? "")}" value="${esc(now?.label ?? "")}"
+      autocomplete="off" spellcheck="false" placeholder="${esc(this.tr("search"))}" role="combobox" aria-expanded="false">
+      <div class="ac-list" role="listbox" hidden></div></div>`;
+  }
+
+  // The suggestion list under an autocomplete field: every choice whose
+  // label contains what was typed, best (starts with it) first.
+  _acShow(input, query) {
+    const options = this._choices.get(input.dataset.field) || [];
+    const q = query.trim().toLocaleLowerCase();
+    const hits = !q ? options : [
+      ...options.filter((o) => o.label.toLocaleLowerCase().startsWith(q)),
+      ...options.filter((o) => !o.label.toLocaleLowerCase().startsWith(q) && o.label.toLocaleLowerCase().includes(q)),
+    ];
+    const list = input.nextElementSibling;
+    this._acIndex = hits.length ? 0 : -1;
+    list.innerHTML = hits.length
+      ? hits.map((o, i) => `<div class="ac-item ${i === 0 ? "active" : ""}" role="option" data-value="${esc(o.value)}">${esc(o.label)}</div>`).join("")
+      : `<div class="ac-none">${esc(this.tr("no_match"))}</div>`;
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+  }
+
+  _acMove(input, step) {
+    const items = [...input.nextElementSibling.querySelectorAll(".ac-item")];
+    if (!items.length) return;
+    this._acIndex = (this._acIndex + step + items.length) % items.length;
+    items.forEach((el, i) => el.classList.toggle("active", i === this._acIndex));
+    items[this._acIndex].scrollIntoView({ block: "nearest" });
+  }
+
+  _acPick(input, value) {
+    input.nextElementSibling.hidden = true;
+    this._applyField(input.dataset.field, value);
+  }
+
+  _onAcEvent(e) {
+    const input = e.composedPath().find((el) => el.classList?.contains("choice"));
+    if (e.type === "pointerdown") {
+      const item = e.composedPath().find((el) => el.classList?.contains("ac-item"));
+      if (!item) return;
+      e.preventDefault();  // keep the focus, so blur does not close the list first
+      this._acPick(item.closest(".ac").querySelector("input"), item.dataset.value);
+      return;
+    }
+    if (!input) return;
+    if (e.type === "focusin") { input.select(); this._acShow(input, ""); }
+    else if (e.type === "input") this._acShow(input, input.value);
+    else if (e.type === "focusout") {
+      // Leaving without a pick keeps what was there.
+      input.nextElementSibling.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      const now = (this._choices.get(input.dataset.field) || []).find((o) => o.value === input.dataset.current);
+      if (now) input.value = now.label;
+    } else if (e.type === "keydown") {
+      e.stopPropagation();  // Escape and Delete belong to the field here, not the plan
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); this._acMove(input, e.key === "ArrowDown" ? 1 : -1); }
+      else if (e.key === "Enter") {
+        e.preventDefault();
+        const item = input.nextElementSibling.querySelectorAll(".ac-item")[this._acIndex];
+        if (item) this._acPick(input, item.dataset.value);
+      } else if (e.key === "Escape") input.blur();
+    }
   }
 
   _onChange(e) {
     const field = e.target.dataset?.field;
-    if (!field || !this._editing) return;
-    let value = e.target.value;
-    if (e.target.classList.contains("choice")) {
-      const hit = (this._choices.get(field) || []).find((o) => o.label === value);
-      if (!hit) { this._render(); return; }  // typed something that is not a choice: back to what it was
-      value = hit.value;
-    }
+    if (!field || e.target.classList.contains("choice")) return;  // picked from its list instead
+    this._applyField(field, e.target.value);
+  }
+
+  _applyField(field, value) {
+    if (!this._editing) return;
     const sel = this._selected;
     this._change((m) => {
       if (field === "room-area") {
@@ -1460,6 +1518,14 @@ svg.tool-draw { cursor: crosshair; }
 .legend-item { display: flex; align-items: center; gap: 10px; }
 .legend-item svg { width: 48px; height: 24px; flex: none; }
 label { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; font-size: 13px; color: var(--tz-muted); }
+.ac { position: relative; }
+input.choice { width: 100%; box-sizing: border-box; }
+.ac-list { margin-top: 2px; max-height: 240px; overflow-y: auto;
+  background: var(--card-background-color); border: 1px solid var(--divider-color); border-radius: 8px;
+  box-shadow: 0 4px 12px color-mix(in srgb, #000 25%, transparent); }
+.ac-item, .ac-none { padding: 10px 12px; font-size: 14px; cursor: pointer; }
+.ac-none { color: var(--tz-muted); cursor: default; }
+.ac-item.active, .ac-item:hover { background: color-mix(in srgb, var(--primary-color) 14%, transparent); }
 select, input[type="number"], input.choice {
   font: inherit; font-size: 15px; color: var(--primary-text-color); background: var(--ha-color-form-background, var(--secondary-background-color));
   border: 1px solid var(--divider-color); border-radius: 8px; padding: 8px 10px; min-height: 40px;
