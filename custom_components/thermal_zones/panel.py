@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -18,7 +19,6 @@ from .const import (
 )
 
 FRONTEND = Path(__file__).parent / "frontend"
-MANIFEST = Path(__file__).parent / "manifest.json"
 # The panel's own words; Home Assistant offers custom panels no localize().
 I18N = FRONTEND / "i18n"
 
@@ -38,9 +38,23 @@ async def async_serve_files(hass: HomeAssistant) -> None:
     )
 
 
+def _frontend_hash() -> str:
+    """Fingerprint the panel's files, so any change reaches the browser.
+
+    The manifest version only moves on a release; a changed file under the
+    same version would stay in the app's cache.
+    """
+    digest = hashlib.sha256()
+    for path in sorted(FRONTEND.rglob("*")):
+        if path.is_file():
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
 async def async_register(hass: HomeAssistant) -> None:
     """Put the panel in the sidebar."""
-    manifest = json.loads(await hass.async_add_executor_job(_read_text, MANIFEST))
+    fingerprint = await hass.async_add_executor_job(_frontend_hash)
     language = hass.config.language.split("-")[0]
     file = I18N / f"{language}.json"
     if not await hass.async_add_executor_job(file.exists):
@@ -55,13 +69,13 @@ async def async_register(hass: HomeAssistant) -> None:
         # the language the instance is set to.
         sidebar_title=strings["title"],
         sidebar_icon=PANEL_ICON,
-        # The version busts the service worker's cache after an update.
-        module_url=f"{STATIC_URL}/panel.js?v={manifest['version']}",
+        # The fingerprint busts the service worker's cache after any change.
+        module_url=f"{STATIC_URL}/panel.js?v={fingerprint}",
         embed_iframe=False,
         require_admin=False,
         config={
             "static": STATIC_URL,
-            "version": manifest["version"],
+            "version": fingerprint,
             # Limits the panel's inputs enforce, from where the backend holds them.
             "max_delay": MAX_DELAY_SECONDS,
         },
