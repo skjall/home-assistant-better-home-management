@@ -1550,12 +1550,14 @@ button.text.danger { color: var(--error-color, #db4437); }
 .stage { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 16px; gap: 12px; margin: 16px; align-self: flex-start; max-height: calc(100% - 32px);
   background: var(--ha-card-background, var(--card-background-color)); border-radius: var(--ha-card-border-radius, 12px);
   border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color)); }
-.details { width: 360px; flex: none; overflow-y: auto; padding: 16px; margin: 16px 16px 16px 0; align-self: flex-start; max-height: calc(100% - 32px);
+/* Stays in view while the page scrolls past a tall plan. */
+.details { width: 360px; flex: none; overflow-y: auto; padding: 16px; margin: 16px 16px 16px 0; align-self: flex-start;
+  position: sticky; top: 16px; max-height: min(calc(100% - 32px), calc(100vh - 32px));
   background: var(--ha-card-background, var(--card-background-color)); border-radius: var(--ha-card-border-radius, 12px);
   border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color)); }
 :host([narrow]) .body { flex-direction: column; height: auto; min-height: calc(100% - var(--header-height, 56px)); }
 :host([narrow]) .stage { padding: 8px; flex: none; margin: 8px; align-self: stretch; }
-:host([narrow]) .details { width: auto; margin: 0 8px 8px; max-height: none; align-self: stretch; }
+:host([narrow]) .details { width: auto; margin: 0 8px 8px; max-height: none; align-self: stretch; position: static; }
 :host([narrow]) svg.plan { flex: none; height: auto; }
 svg.plan { flex: 1; width: 100%; min-height: 0; touch-action: none; user-select: none; }
 .empty[hidden], .details[hidden] { display: none; }
