@@ -587,6 +587,7 @@ class ThermalZonesPanel extends HTMLElement {
     // Plan units per screen pixel: labels keep a readable size on a phone.
     const shown = svg.getBoundingClientRect().width || width;
     this._px = Math.max(width / shown, height / (svg.getBoundingClientRect().height || height));
+    this._coarse = matchMedia("(pointer: coarse)").matches;
     const st = this._states(model);
     svg.classList.toggle("editing", this._editing);
     svg.classList.toggle("focus", !!st.focus);
@@ -721,13 +722,12 @@ class ThermalZonesPanel extends HTMLElement {
       const onWall = KINDS[this._selected?.type]?.wall;
       const pts = onWall ? obj?.line : obj?.shape;
       const names = onWall ? ["a", "b"] : pts?.map((_, i) => `v${i}`);
-      (pts || []).forEach((q, i) => parts.push(`<circle class="handle" data-handle="${names[i]}" cx="${q[0]}" cy="${q[1]}" r="${unit * 1.3}" style="stroke-width:${unit * 0.35}"/>`));
+      (pts || []).forEach((q, i) => parts.push(`<circle class="handle" data-handle="${names[i]}" cx="${q[0]}" cy="${q[1]}" r="${this._handleRadius()}" style="stroke-width:${this._screen(1.5)}"/>`));
     }
     if (this._tool === "measure" && this._measureLine) {
       const [a, b] = this._measureLine;
-      parts.push(`<line class="measure" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" style="stroke-width:${unit * 0.6}"/>`);
-      const len = this._len(dist(a, b));
-      if (len) parts.push(this._dimText(mid(a, b), len));
+      parts.push(`<line class="measure" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" style="stroke-width:${this._screen(2)}"/>`);
+      parts.push(this._dimChain([a, b], normal(a, b)));
     }
 
     // Drafting previews
@@ -736,10 +736,12 @@ class ThermalZonesPanel extends HTMLElement {
     if (this._polygon?.length) {
       const pts = this._polygon.map((p) => p.join(",")).join(" ");
       parts.push(`<polyline class="preview" points="${pts}"/>`);
-      parts.push(`<circle class="preview-start" cx="${this._polygon[0][0]}" cy="${this._polygon[0][1]}" r="${unit * 1.2}"/>`);
+      parts.push(`<circle class="preview-start" cx="${this._polygon[0][0]}" cy="${this._polygon[0][1]}" r="${this._handleRadius()}"/>`);
     }
 
     svg.innerHTML = parts.join("");
+    // While dimensions show, room labels step back so the numbers stay readable.
+    svg.classList.toggle("dimming", !!svg.querySelector(".dimline"));
     if (model.plan.svg) this._decorateImported(model, st);
   }
 
@@ -756,7 +758,7 @@ class ThermalZonesPanel extends HTMLElement {
     const climate = this._roomClimate(room.area_id);
     const affected = !!st.affected[room.area_id];
     const name = this._areaName(room.area_id);
-    const font = Math.max(unit * 2.3, 12 * (this._px || 1));
+    const font = this._screen(11);
     const w = font * 11, h = font * 4.2;
     const temp = climate.current !== null ? `${climate.estimated ? "≈ " : ""}${this._num(climate.current)}°` : "";
     // Name and temperature only: the hatching already says "cold coming in",
@@ -1092,47 +1094,92 @@ class ThermalZonesPanel extends HTMLElement {
     return wall ? { line: segmentOnWall(wall, center, length), wall } : null;
   }
 
-  // A size label at `point`, readable on any floor.
-  // `toward` (a unit vector) says which way the text grows away from the point.
-  _dimText(point, text, toward = null) {
-    const unit = planUnit(this._draft || this._model);
-    const font = Math.max(unit * 2, 11 * (this._px || 1));
-    const anchor = !toward || Math.abs(toward[0]) < 0.5 ? "middle" : toward[0] < 0 ? "end" : "start";
-    return `<text class="dim" x="${point[0]}" y="${point[1]}" text-anchor="${anchor}" style="font-size:${font}px;stroke-width:${font * 0.3}">${esc(text)}</text>`;
+  // Screen pixels in plan units: what is drawn for the eye (text, handles,
+  // dimension lines) keeps its size however far the plan is zoomed.
+  _screen(px) {
+    return px * (this._px || 1);
   }
 
-  // Own length and the gaps to both corners of the wall, for a segment on a wall.
-  _dimsForSegment(line, model) {
-    const own = this._len(dist(line[0], line[1]));
-    if (!own) return "";
-    const unit = planUnit(model);
-    const wall = this._wallOf(line, model);
-    // Inside the room, where the floor is empty and nothing sits on the wall.
-    const room = model.rooms.find((r) => r.shape && wall && edges(r.shape).some(([p, q]) => p === wall[0] && q === wall[1]));
-    const side = room ? this._insideSide(line[0], line[1], room.area_id, model) : 1;
-    const n = normal(line[0], line[1]).map((v) => v * side);
-    const off = (pt, k) => [pt[0] + n[0] * unit * k, pt[1] + n[1] * unit * k];
-    let out = this._dimText(off(mid(line[0], line[1]), 3), own, n);
-    if (wall) {
-      // Each corner to the nearer end of the segment.
-      for (const corner of wall) {
-        const end = dist(corner, line[0]) < dist(corner, line[1]) ? line[0] : line[1];
-        const gap = dist(corner, end);
-        if (gap < unit * 0.5) continue;
-        out += `<line class="dimline" x1="${off(corner, 2)[0]}" y1="${off(corner, 2)[1]}" x2="${off(end, 2)[0]}" y2="${off(end, 2)[1]}" style="stroke-width:${unit * 0.2}"/>`;
-        out += this._dimText(off(mid(corner, end), 3), this._len(gap), n);
+  // Grip size of everything that is dragged or tapped: smaller for a mouse than for a finger.
+  _handleRadius() {
+    return this._screen(this._coarse ? 9 : 5);
+  }
+
+  _hasScale() {
+    return this._toMetres(1) !== null;
+  }
+
+  // A dimension chain as on a floor plan: `points` lie on one line; the
+  // dimension line runs `side` of it (unit normal `n`), extension lines lead
+  // to each point, a slash marks each point, and every gap is written along
+  // the line. A number that does not fit between its marks moves one row out.
+  _dimChain(points, n, offsetPx = 14) {
+    const f = this._screen(10), off = this._screen(offsetPx);
+    const lift = (q, k) => [q[0] + n[0] * k, q[1] + n[1] * k];
+    const at = (q) => lift(q, off);
+    const sw = this._screen(1.25);
+    let out = "";
+    for (const q of points) {
+      const [x1, y1] = lift(q, this._screen(3)), [x2, y2] = lift(q, off + this._screen(4));
+      out += `<line class="dimline" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" style="stroke-width:${sw}"/>`;
+      // Architect's slash: 45° across the dimension line.
+      const t = this._screen(4), d = [-n[1], n[0]];
+      const c = at(q), s1 = [c[0] + (d[0] + n[0]) * t / 2, c[1] + (d[1] + n[1]) * t / 2], s2 = [c[0] - (d[0] + n[0]) * t / 2, c[1] - (d[1] + n[1]) * t / 2];
+      out += `<line class="dimline" x1="${s1[0]}" y1="${s1[1]}" x2="${s2[0]}" y2="${s2[1]}" style="stroke-width:${sw * 1.8}"/>`;
+    }
+    const [a, b] = [at(points[0]), at(points[points.length - 1])];
+    out += `<line class="dimline" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" style="stroke-width:${sw}"/>`;
+    let angle = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+    if (angle > 90) angle -= 180;
+    if (angle <= -90) angle += 180;
+    // Rows beyond the line for numbers too wide for their gap: each takes
+    // the first row where it clears the one before it.
+    const along = alongWall(points[0], points[points.length - 1]);
+    const rowEnds = [];
+    for (let i = 0; i + 1 < points.length; i++) {
+      const len = dist(points[i], points[i + 1]);
+      const text = this._len(len);
+      if (!text || len < this._screen(2)) continue;
+      const half = text.length * f * 0.3 + this._screen(3);
+      let row = 0;
+      if (half * 2 > len) {
+        const t = along.at(mid(points[i], points[i + 1]));
+        row = 1;
+        while ((rowEnds[row] ?? -Infinity) > t - half) row++;
+        rowEnds[row] = t + half;
       }
+      const m = mid(at(points[i]), at(points[i + 1]));
+      const c = lift(m, this._screen(6 + row * 12));
+      // A number moved out keeps a thin line down to its gap.
+      if (row) {
+        const e = lift(m, this._screen(row * 12));
+        out += `<line class="dimline leader" x1="${m[0]}" y1="${m[1]}" x2="${e[0]}" y2="${e[1]}" style="stroke-width:${sw * 0.75}"/>`;
+      }
+      out += `<text class="dim" x="${c[0]}" y="${c[1]}" text-anchor="middle" transform="rotate(${angle} ${c[0]} ${c[1]})" style="font-size:${f}px;stroke-width:${f * 0.35}">${esc(text)}</text>`;
     }
     return out;
   }
 
-  // Width and depth of a room's outline.
+  // Own length and the gaps to both corners of its wall, as one chain inside the room.
+  _dimsForSegment(line, model) {
+    if (!this._hasScale()) return "";
+    const wall = this._wallOf(line, model);
+    const room = model.rooms.find((r) => r.shape && wall && edges(r.shape).some(([p, q]) => p === wall[0] && q === wall[1]));
+    const side = room ? this._insideSide(line[0], line[1], room.area_id, model) : 1;
+    const n = normal(line[0], line[1]).map((v) => v * side);
+    if (!wall) return this._dimChain(line, n);
+    const w = alongWall(wall[0], wall[1]);
+    const points = [wall[0], wall[1], line[0], line[1]].sort((p, q) => w.at(p) - w.at(q));
+    // Ends that sit on a corner add no gap.
+    const kept = points.filter((q, i) => i === 0 || dist(q, points[i - 1]) > this._screen(1));
+    return this._dimChain(kept, n);
+  }
+
+  // Width along the top, depth along the right, outside the outline.
   _dimsForRoom(shape) {
+    if (!this._hasScale()) return "";
     const [x0, y0, x1, y1] = bbox(shape);
-    const w = this._len(x1 - x0), h = this._len(y1 - y0);
-    if (!w) return "";
-    const unit = planUnit(this._draft);
-    return this._dimText([(x0 + x1) / 2, y0 - unit * 1.6], w) + this._dimText([x1 + unit * 1.2, (y0 + y1) / 2], h);
+    return this._dimChain([[x0, y0], [x1, y0]], [0, -1]) + this._dimChain([[x1, y0], [x1, y1]], [1, 0]);
   }
 
   // Which side of wall a-b faces into the room, as 1 or -1 along normal().
@@ -1450,7 +1497,7 @@ class ThermalZonesPanel extends HTMLElement {
     if (this._editing && this._tool === "polygon") {
       const p = this._snap(this._point(e));
       const unit = planUnit(this._draft);
-      if (this._polygon?.length >= 3 && dist(p, this._polygon[0]) < unit * 2) {
+      if (this._polygon?.length >= 3 && dist(p, this._polygon[0]) < this._handleRadius() * 1.5) {
         const shape = this._polygon;
         this._polygon = null;
         const pending = uid("new");
@@ -1952,7 +1999,9 @@ button.tool.unset::after { content: ""; position: absolute; top: 4px; right: 4px
 .handle { fill: var(--card-background-color, #fff); stroke: var(--tz-select); cursor: grab; }
 svg.editing .sym.selected, svg.editing .room.selected { cursor: move; }
 .dim { fill: var(--primary-text-color); stroke: var(--card-background-color, #fff); paint-order: stroke; dominant-baseline: middle; pointer-events: none; font-weight: 500; }
-.dimline { stroke: var(--tz-select); stroke-dasharray: 2 2; pointer-events: none; }
+svg.dimming .label-fo { opacity: .15; }
+.dimline { stroke: var(--primary-text-color); pointer-events: none; }
+.dimline.leader { stroke-dasharray: 1.5 1.5; stroke-opacity: .7; }
 .measure { stroke: var(--tz-select); stroke-linecap: round; pointer-events: none; }
 .pair { display: flex; gap: 8px; }
 .pair > label { flex: 1; min-width: 0; }
