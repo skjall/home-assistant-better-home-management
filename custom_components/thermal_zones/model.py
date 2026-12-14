@@ -83,6 +83,11 @@ PLAN_SCHEMA = probatio.Schema(
             probatio.Coerce(float), probatio.Range(min=1)
         ),
         probatio.Optional("svg", default=None): probatio.Any(None, str),
+        # Plan units per metre, once the user has measured one wall. Without
+        # it the panel shows no real sizes.
+        probatio.Optional("scale", default=None): probatio.Any(
+            None, probatio.All(probatio.Coerce(float), probatio.Range(min=0.001))
+        ),
     }
 )
 
@@ -147,6 +152,7 @@ class Plan:
     width: float = 1000
     height: float = 700
     svg: str | None = None
+    scale: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,7 +236,12 @@ def house_from_dict(raw: dict[str, Any]) -> House:
     plan = data["plan"]
     return House(
         enabled=data["enabled"],
-        plan=Plan(width=plan["width"], height=plan["height"], svg=plan["svg"]),
+        plan=Plan(
+            width=plan["width"],
+            height=plan["height"],
+            svg=plan["svg"],
+            scale=plan["scale"],
+        ),
         rooms=rooms,
         doors=doors,
         openings=openings,
@@ -250,6 +261,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
             "width": house.plan.width,
             "height": house.plan.height,
             "svg": house.plan.svg,
+            "scale": house.plan.scale,
         },
         "rooms": [
             {

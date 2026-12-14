@@ -28,6 +28,7 @@ const ICON = {
   door: "mdi:door",
   opening: "mdi:window-open-variant",
   radiator: "mdi:radiator",
+  measure: "mdi:ruler",
   import: "mdi:file-upload-outline",
   assign: "mdi:gesture-tap",
   cold: "mdi:snowflake",
@@ -65,10 +66,11 @@ function centroid(poly) {
   return [x / (3 * area), y / (3 * area)];
 }
 
-function project(p, a, b) {
+function project(p, a, b, unbounded = false) {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const len = dx * dx + dy * dy;
-  const t = len ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len)) : 0;
+  const raw = len ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len : 0;
+  const t = unbounded ? raw : Math.max(0, Math.min(1, raw));
   return [a[0] + t * dx, a[1] + t * dy];
 }
 
@@ -199,27 +201,63 @@ function uncoveredParts(a, b, others, tol) {
   return parts.map(([lo, hi]) => [[a[0] + ux * lo, a[1] + uy * lo], [a[0] + ux * hi, a[1] + uy * hi]]);
 }
 
+// [x0, y0, x1, y1] of a room that is an axis-aligned rectangle, else null.
+function rectOf(shape) {
+  if (!shape || shape.length !== 4) return null;
+  const box = bbox(shape);
+  return shape.every((q) => (q[0] === box[0] || q[0] === box[2]) && (q[1] === box[1] || q[1] === box[3])) ? box : null;
+}
+
+// [x0, y0, x1, y1] around a shape.
+function bbox(shape) {
+  const xs = shape.map((q) => q[0]), ys = shape.map((q) => q[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+// Positions along the wall p-q: `at(x)` how far along x lies, `off(x)` how far
+// beside it, `point(t)` the spot t along.
+function alongWall(p, q) {
+  const len = dist(p, q) || 1;
+  const ux = (q[0] - p[0]) / len, uy = (q[1] - p[1]) / len;
+  return {
+    len,
+    at: (x) => (x[0] - p[0]) * ux + (x[1] - p[1]) * uy,
+    off: (x) => Math.abs((x[0] - p[0]) * uy - (x[1] - p[1]) * ux),
+    point: (t) => [p[0] + ux * t, p[1] + uy * t],
+  };
+}
+
 // Do two segments lie on the same wall and overlap or touch?
 function overlapOnWall(p, q, tol) {
-  const len = dist(p[0], p[1]);
-  if (!len) return false;
-  const ux = (p[1][0] - p[0][0]) / len, uy = (p[1][1] - p[0][1]) / len;
-  const off = (x) => Math.abs((x[0] - p[0][0]) * uy - (x[1] - p[0][1]) * ux);
-  if (off(q[0]) > tol || off(q[1]) > tol) return false;
-  const at = (x) => (x[0] - p[0][0]) * ux + (x[1] - p[0][1]) * uy;
-  const lo = Math.min(at(q[0]), at(q[1])), hi = Math.max(at(q[0]), at(q[1]));
-  return hi >= -tol && lo <= len + tol;
+  if (!dist(p[0], p[1])) return false;
+  const w = alongWall(p[0], p[1]);
+  if (w.off(q[0]) > tol || w.off(q[1]) > tol) return false;
+  const lo = Math.min(w.at(q[0]), w.at(q[1])), hi = Math.max(w.at(q[0]), w.at(q[1]));
+  return hi >= -tol && lo <= w.len + tol;
 }
 
 // The segment along p's wall that covers both p and q.
 function spanOnWall(p, q) {
-  const len = dist(p[0], p[1]);
-  const ux = (p[1][0] - p[0][0]) / len, uy = (p[1][1] - p[0][1]) / len;
-  const at = (x) => (x[0] - p[0][0]) * ux + (x[1] - p[0][1]) * uy;
-  const ts = [0, len, at(q[0]), at(q[1])];
-  const point = (t) => [p[0][0] + ux * t, p[0][1] + uy * t];
-  return [point(Math.min(...ts)), point(Math.max(...ts))];
+  const w = alongWall(p[0], p[1]);
+  const ts = [0, w.len, w.at(q[0]), w.at(q[1])];
+  return [w.point(Math.min(...ts)), w.point(Math.max(...ts))];
 }
+
+// A segment of `length` on wall p-q, centred as near `center` as the wall allows.
+function segmentOnWall([p, q], center, length) {
+  const w = alongWall(p, q);
+  const half = Math.min(length, w.len) / 2;
+  const at = Math.min(w.len - half, Math.max(half, w.at(center)));
+  return [w.point(at - half), w.point(at + half)];
+}
+
+// What can be selected and edited, and where each kind lives in the house.
+const KINDS = {
+  room: { list: "rooms", id: "area_id", wall: false },
+  door: { list: "doors", id: "id", wall: true },
+  opening: { list: "openings", id: "id", wall: true },
+  radiator: { list: "radiators", id: "id", wall: true },
+};
 
 const edges = (shape) => shape.map((p, i) => [p, shape[(i + 1) % shape.length]]);
 
@@ -309,9 +347,9 @@ class ThermalZonesPanel extends HTMLElement {
     return s;
   }
 
-  _num(value) {
+  _num(value, digits = 1) {
     const lang = this._hass.locale?.language || this._hass.language || "en";
-    return new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+    return new Intl.NumberFormat(lang, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
   }
 
   get _maxDelay() { return this._panel?.config?.max_delay ?? 0; }
@@ -367,10 +405,7 @@ class ThermalZonesPanel extends HTMLElement {
 
   // The selection, if its object exists in `model`; else nothing.
   _stillThere(model, sel) {
-    if (!sel || !model) return null;
-    const ids = [...model.rooms.map((r) => r.area_id), ...model.doors.map((d) => d.id),
-      ...model.openings.map((o) => o.id), ...(model.radiators || []).map((h) => h.id)];
-    return ids.includes(sel.id) ? sel : null;
+    return model && this._objectOf(model, sel) ? sel : null;
   }
 
   _objectType(model, id) {
@@ -516,6 +551,7 @@ class ThermalZonesPanel extends HTMLElement {
         ${tool("door", ICON.door, this.tr("tool_door"))}
         ${tool("opening", ICON.opening, this.tr("tool_opening"))}
         ${tool("radiator", ICON.radiator, this.tr("tool_radiator"))}
+        ${tool("measure", ICON.measure, this.tr("tool_measure")).replace('class="tool', `class="tool${this._draft.plan.scale ? "" : " unset"}`)}
         <button class="tool" data-action="import" title="${esc(this.tr("tool_import"))}"><ha-icon icon="${ICON.import}"></ha-icon><span>${esc(this.tr("tool_import"))}</span></button>
       </div>
 `;
@@ -678,8 +714,25 @@ class ThermalZonesPanel extends HTMLElement {
       if (center && room.shape) parts.push(this._label(room, center, st, unit));
     }
 
+    // Handles of the selected object while editing: ends of a wall object,
+    // corners of a drawn room.
+    if (this._editing && this._tool === "select" && !this._gesture?.preview) {
+      const obj = this._objectOf(model, this._selected);
+      const onWall = KINDS[this._selected?.type]?.wall;
+      const pts = onWall ? obj?.line : obj?.shape;
+      const names = onWall ? ["a", "b"] : pts?.map((_, i) => `v${i}`);
+      (pts || []).forEach((q, i) => parts.push(`<circle class="handle" data-handle="${names[i]}" cx="${q[0]}" cy="${q[1]}" r="${unit * 1.3}" style="stroke-width:${unit * 0.35}"/>`));
+    }
+    if (this._tool === "measure" && this._measureLine) {
+      const [a, b] = this._measureLine;
+      parts.push(`<line class="measure" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" style="stroke-width:${unit * 0.6}"/>`);
+      const len = this._len(dist(a, b));
+      if (len) parts.push(this._dimText(mid(a, b), len));
+    }
+
     // Drafting previews
     if (this._gesture?.preview) parts.push(this._gesture.preview);
+    if (this._gesture?.dims) parts.push(this._gesture.dims);
     if (this._polygon?.length) {
       const pts = this._polygon.map((p) => p.join(",")).join(" ");
       parts.push(`<polyline class="preview" points="${pts}"/>`);
@@ -797,7 +850,7 @@ class ThermalZonesPanel extends HTMLElement {
     if (sel?.type === "room") return this._renderRoomDetails(model, sel.id);
     if (sel?.type === "door" || sel?.type === "opening") return this._renderContactDetails(model, sel);
     if (sel?.type === "radiator") {
-      const radiator = (model.radiators || []).find((h) => h.id === sel.id);
+      const radiator = this._objectOf(model, sel);
       if (radiator) return this._renderRoomDetails(model, radiator.area_id);
     }
     return this._renderOverview(model);
@@ -915,7 +968,7 @@ class ThermalZonesPanel extends HTMLElement {
   }
 
   _renderContactDetails(model, sel) {
-    const obj = sel.type === "door" ? model.doors.find((d) => d.id === sel.id) : model.openings.find((o) => o.id === sel.id);
+    const obj = this._objectOf(model, sel);
     if (!obj) return this._renderOverview(model);
     const state = this._look(obj.id, obj.entity_id);
     const look = CONTACT_LOOK[state];
@@ -926,6 +979,23 @@ class ThermalZonesPanel extends HTMLElement {
       <div class="sub">${esc(this.tr(sel.type))}</div>
       <div class="status ${look.tone[sel.type]}"><ha-icon icon="${look.icon[sel.type]}"></ha-icon>${esc(this.tr(look.label))}</div>
       ${obj.entity_id && state !== "missing" ? `<button class="text" data-action="more-info" data-entity="${esc(obj.entity_id)}">${esc(this._entityName(obj.entity_id))}</button>` : ""}`;
+  }
+
+  // Width of a wall object in cm, to type; only once the plan has a scale.
+  _widthField(line, model) {
+    const metres = line ? this._toMetres(dist(...line)) : null;
+    if (metres === null) return "";
+    const cm = Math.round(metres * 100);
+    return `<label>${esc(this.tr("width_cm"))}<input type="number" min="1" step="1" data-field="seg-width" value="${cm}"></label>`;
+  }
+
+  // Width and depth of a rectangular room in cm.
+  _roomSizeFields(room, model) {
+    const box = rectOf(room.shape);
+    if (!box || !model.plan.scale) return "";
+    const cm = (v) => Math.round(this._toMetres(v) * 100);
+    return `<div class="pair"><label>${esc(this.tr("width_cm"))}<input type="number" min="1" step="1" data-field="room-width" value="${cm(box[2] - box[0])}"></label>
+      <label>${esc(this.tr("depth_cm"))}<input type="number" min="1" step="1" data-field="room-depth" value="${cm(box[3] - box[1])}"></label></div>`;
   }
 
   // Entities to pick from: those of the given rooms first, a configured one
@@ -964,6 +1034,99 @@ class ThermalZonesPanel extends HTMLElement {
       ${addable.length ? choice("room-heating-add", [{ value: "", label: chosen.length ? this.tr("add") : this.tr("from_area") }, ...addable], "") : ""}`;
   }
 
+  // A length in plan units as people read it, once the plan has a scale.
+  _len(units) {
+    const m = this._toMetres(units);
+    if (m === null) return null;
+    const lang = this._hass.locale?.language || this._hass.language || "en";
+    const unit = (u, digits) => new Intl.NumberFormat(lang, { style: "unit", unit: u, minimumFractionDigits: digits, maximumFractionDigits: digits });
+    return m < 1 ? unit("centimeter", 0).format(m * 100) : unit("meter", 2).format(m);
+  }
+
+  // Plan units and metres, through the plan's scale; null without one.
+  _toMetres(units) {
+    const scale = this._model?.plan.scale;
+    return scale ? units / scale : null;
+  }
+
+  _toUnits(metres) {
+    const scale = this._model?.plan.scale;
+    return scale ? metres * scale : null;
+  }
+
+  // The room wall a segment lies on, as its two corners.
+  _wallOf(line, model) {
+    const tol = planUnit(model) * 0.8;
+    for (const room of model.rooms) {
+      for (const [p, q] of edges(room.shape || [])) {
+        const w = alongWall(p, q);
+        if (overlapOnWall([p, q], line, tol) && line.every((x) => w.at(x) >= -tol && w.at(x) <= w.len + tol)) return [p, q];
+      }
+    }
+    return null;
+  }
+
+  // The wall nearest `point` within `reach`, at least `minLength` long.
+  _nearestWall(point, reach, minLength = 0) {
+    let best = null, bestD = reach;
+    for (const room of this._draft.rooms) {
+      for (const [p, q] of edges(room.shape || [])) {
+        const d = dist(point, project(point, p, q));
+        if (d < bestD && dist(p, q) >= minLength) { bestD = d; best = [p, q]; }
+      }
+    }
+    return best;
+  }
+
+  // A segment of `length` on the wall nearest `center`, kept inside that wall.
+  _placeOnWall(center, length) {
+    const wall = this._nearestWall(center, planUnit(this._draft) * 6, length);
+    return wall ? { line: segmentOnWall(wall, center, length), wall } : null;
+  }
+
+  // A size label at `point`, readable on any floor.
+  // `toward` (a unit vector) says which way the text grows away from the point.
+  _dimText(point, text, toward = null) {
+    const unit = planUnit(this._draft || this._model);
+    const font = Math.max(unit * 2, 11 * (this._px || 1));
+    const anchor = !toward || Math.abs(toward[0]) < 0.5 ? "middle" : toward[0] < 0 ? "end" : "start";
+    return `<text class="dim" x="${point[0]}" y="${point[1]}" text-anchor="${anchor}" style="font-size:${font}px;stroke-width:${font * 0.3}">${esc(text)}</text>`;
+  }
+
+  // Own length and the gaps to both corners of the wall, for a segment on a wall.
+  _dimsForSegment(line, model) {
+    const own = this._len(dist(line[0], line[1]));
+    if (!own) return "";
+    const unit = planUnit(model);
+    const wall = this._wallOf(line, model);
+    // Inside the room, where the floor is empty and nothing sits on the wall.
+    const room = model.rooms.find((r) => r.shape && wall && edges(r.shape).some(([p, q]) => p === wall[0] && q === wall[1]));
+    const side = room ? this._insideSide(line[0], line[1], room.area_id, model) : 1;
+    const n = normal(line[0], line[1]).map((v) => v * side);
+    const off = (pt, k) => [pt[0] + n[0] * unit * k, pt[1] + n[1] * unit * k];
+    let out = this._dimText(off(mid(line[0], line[1]), 3), own, n);
+    if (wall) {
+      // Each corner to the nearer end of the segment.
+      for (const corner of wall) {
+        const end = dist(corner, line[0]) < dist(corner, line[1]) ? line[0] : line[1];
+        const gap = dist(corner, end);
+        if (gap < unit * 0.5) continue;
+        out += `<line class="dimline" x1="${off(corner, 2)[0]}" y1="${off(corner, 2)[1]}" x2="${off(end, 2)[0]}" y2="${off(end, 2)[1]}" style="stroke-width:${unit * 0.2}"/>`;
+        out += this._dimText(off(mid(corner, end), 3), this._len(gap), n);
+      }
+    }
+    return out;
+  }
+
+  // Width and depth of a room's outline.
+  _dimsForRoom(shape) {
+    const [x0, y0, x1, y1] = bbox(shape);
+    const w = this._len(x1 - x0), h = this._len(y1 - y0);
+    if (!w) return "";
+    const unit = planUnit(this._draft);
+    return this._dimText([(x0 + x1) / 2, y0 - unit * 1.6], w) + this._dimText([x1 + unit * 1.2, (y0 + y1) / 2], h);
+  }
+
   // Which side of wall a-b faces into the room, as 1 or -1 along normal().
   _insideSide(a, b, areaId, model) {
     const c = this._roomCenter(model, areaId);
@@ -985,38 +1148,47 @@ class ThermalZonesPanel extends HTMLElement {
     const choice = (field, options, current) => this._choice(field, options, current);
 
     if (sel?.type === "room" || sel?.type === "shape") {
-      const room = sel.type === "room" ? model.rooms.find((r) => r.area_id === sel.id) : null;
+      const room = this._objectOf(model, sel);
       const used = model.rooms.map((r) => r.area_id);
       return `<div class="head"><h2>${esc(this.tr("room"))}</h2></div>
         <label>${esc(this.tr("area"))}${choice("room-area", areaOptions(room?.area_id || "", used), room?.area_id || "")}</label>
+        ${room ? this._roomSizeFields(room, model) : ""}
         ${room ? this._roomEntityFields(room, choice) : ""}
         ${room ? `<button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>` : ""}`;
     }
     if (sel?.type === "door") {
-      const door = model.doors.find((d) => d.id === sel.id);
+      const door = this._objectOf(model, sel);
       if (door) {
         return `<div class="head"><h2>${esc(this.tr("door"))}</h2></div>
           <label>${esc(this.tr("between"))}${choice("door-a", areaOptions(door.areas[0]), door.areas[0])}</label>
           <label>&nbsp;${choice("door-b", areaOptions(door.areas[1]), door.areas[1])}</label>
+          ${this._widthField(door.line, model)}
           <label>${esc(this.tr("sensor"))}${choice("door-sensor", sensorOptions(door.entity_id, door.areas, true), door.entity_id || "")}</label>
           <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
       }
     }
     if (sel?.type === "opening") {
-      const opening = model.openings.find((o) => o.id === sel.id);
+      const opening = this._objectOf(model, sel);
       if (opening) {
         return `<div class="head"><h2>${esc(this.tr("opening"))}</h2></div>
           <label>${esc(this.tr("area"))}${choice("opening-area", areaOptions(opening.area_id), opening.area_id)}</label>
+          ${this._widthField(opening.line, model)}
           <label>${esc(this.tr("sensor"))}${choice("opening-sensor", sensorOptions(opening.entity_id, [opening.area_id], false), opening.entity_id || "")}</label>
           <label>${esc(this.tr("delay"))}<span class="inline"><input type="number" min="0" max="${this._maxDelay}" step="5" data-field="opening-delay" value="${opening.delay}"> ${esc(this.tr("seconds"))}</span></label>
           <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
       }
     }
+    if (sel?.type === "measure" && this._measureLine) {
+      const metres = this._toMetres(dist(...this._measureLine));
+      return `<div class="head"><h2>${esc(this.tr("tool_measure"))}</h2></div>
+        <label>${esc(this.tr("measure_length"))}<input type="number" min="0.01" step="0.01" data-field="measure-length" value="${metres === null ? "" : metres.toFixed(2)}"></label>`;
+    }
     if (sel?.type === "radiator") {
-      const radiator = (model.radiators || []).find((h) => h.id === sel.id);
+      const radiator = this._objectOf(model, sel);
       if (radiator) {
         return `<div class="head"><h2>${esc(this.tr("radiator"))}</h2></div>
           <label>${esc(this.tr("area"))}${choice("radiator-area", areaOptions(radiator.area_id), radiator.area_id)}</label>
+          ${this._widthField(radiator.line, model)}
           <label>${esc(this.tr("thermostat"))}${choice("radiator-entity", this._entityOptions(this._thermostats(), radiator.entity_id, [radiator.area_id], this.tr("no_thermostat")), radiator.entity_id || "")}</label>
           <button class="text danger" data-action="delete"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete"))}</button>`;
       }
@@ -1055,27 +1227,18 @@ class ThermalZonesPanel extends HTMLElement {
       }
     }
     if (best) return [...best];
-    const g = GRID * (unit / 10);
-    return [Math.round(p[0] / g) * g, Math.round(p[1] / g) * g];
+    return [this._gridSnap(p[0]), this._gridSnap(p[1])];
+  }
+
+  _gridSnap(v) {
+    const g = GRID * (planUnit(this._draft) / 10);
+    return Math.round(v / g) * g;
   }
 
   // Doors and openings lie on a wall: snap the segment onto the nearest edge.
   _snapToEdge(a, b) {
-    const model = this._draft;
-    const unit = planUnit(model);
-    let best = null, bestD = unit * 3;
-    const m = mid(a, b);
-    for (const room of model.rooms) {
-      const s = room.shape;
-      if (!s) continue;
-      for (let i = 0; i < s.length; i++) {
-        const p = s[i], q = s[(i + 1) % s.length];
-        const d = dist(m, project(m, p, q));
-        if (d < bestD) { bestD = d; best = [p, q]; }
-      }
-    }
-    if (!best) return [a, b];
-    return [project(a, best[0], best[1]), project(b, best[0], best[1])];
+    const wall = this._nearestWall(mid(a, b), planUnit(this._draft) * 3);
+    return wall ? [project(a, ...wall), project(b, ...wall)] : [a, b];
   }
 
   _areasBeside(a, b) {
@@ -1103,24 +1266,114 @@ class ThermalZonesPanel extends HTMLElement {
   _onPointerDown(e) {
     if (!this._editing || e.button !== 0) return;
     const p = this._snap(this._point(e));
-    if (["room", "door", "opening", "radiator"].includes(this._tool)) {
+    if (["room", "door", "opening", "radiator", "measure"].includes(this._tool)) {
       this._gesture = { start: p, end: p };
       this._svg.setPointerCapture(e.pointerId);
       e.preventDefault();
+      return;
     }
+    if (this._tool !== "select") return;
+    // Select tool: a handle resizes, the object itself moves.
+    const handle = e.target.closest?.("[data-handle]");
+    const hit = handle ? null : e.target.closest?.("[data-type]");
+    if (!handle && !KINDS[hit?.dataset.type]) return;
+    if (hit && !this._isSelected(hit.dataset.type, hit.dataset.id)) {
+      this._selected = { type: hit.dataset.type, id: hit.dataset.id };
+      this._render();
+    }
+    const sel = this._selected;
+    const obj = this._objectOf(this._draft, sel);
+    if (!obj || !(KINDS[sel.type].wall ? obj.line : obj.shape)) return;
+    this._gesture = { kind: handle ? "handle" : "move", handle: handle?.dataset.handle, sel, start: this._point(e),
+      orig: clone(this._draft), moved: false };
+    this._svg.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  }
+
+  // The room, door, opening or radiator a selection points at.
+  _objectOf(model, sel) {
+    const kind = KINDS[sel?.type];
+    return kind ? (model[kind.list] || []).find((o) => o[kind.id] === sel.id) || null : null;
+  }
+
+  // Move or resize the selected object, from the state at the start of the drag.
+  _dragTo(g, raw) {
+    const unit = planUnit(this._draft);
+    if (!g.moved) {
+      if (dist(raw, g.start) < unit * 0.4) return;
+      g.moved = true;
+      this._undo.push(clone(g.orig));
+      this._redo = [];
+    }
+    const d = [this._gridSnap(raw[0] - g.start[0]), this._gridSnap(raw[1] - g.start[1])];
+    const model = this._draft;
+    const obj = this._objectOf(model, g.sel);
+    const orig = this._objectOf(g.orig, g.sel);
+    if (!KINDS[g.sel.type].wall) {
+      if (g.kind === "handle") {
+        const i = Number(g.handle.slice(1));
+        obj.shape[i] = this._snap(raw);
+      } else {
+        // The room takes its windows and radiators along.
+        obj.shape = orig.shape.map((q) => [q[0] + d[0], q[1] + d[1]]);
+        for (const kind of ["openings", "radiators"]) {
+          for (const o of model[kind] || []) {
+            const before = (g.orig[kind] || []).find((x) => x.id === o.id);
+            if (o.area_id === obj.area_id && before?.line) o.line = before.line.map((q) => [q[0] + d[0], q[1] + d[1]]);
+          }
+        }
+      }
+      g.dims = this._dimsForRoom(obj.shape);
+      return;
+    }
+    const [a0, b0] = orig.line;
+    if (g.kind === "handle") {
+      // One end follows the pointer along the wall, the other stays; the
+      // wall's corners are the limit.
+      const fixed = g.handle === "a" ? b0 : a0;
+      const wall = this._wallOf(orig.line, g.orig);
+      const moving = wall ? project(this._snap(raw), wall[0], wall[1]) : project(this._snap(raw), a0, b0, true);
+      if (dist(fixed, moving) < unit) return;
+      obj.line = g.handle === "a" ? [moving, fixed] : [fixed, moving];
+    } else {
+      const c = mid(a0, b0);
+      const placed = this._placeOnWall([c[0] + d[0], c[1] + d[1]], dist(a0, b0));
+      if (!placed) return;
+      obj.line = placed.line;
+      // Onto another wall: the rooms beside it are worked out again.
+      const before = this._wallOf(orig.line, g.orig);
+      if (!before || before.join() !== placed.wall.join()) {
+        const [left, right] = this._areasBeside(...placed.line);
+        if (g.sel.type === "door") obj.areas = [left || "", right || ""];
+        else obj.area_id = left || right || "";
+      }
+    }
+    g.dims = this._dimsForSegment(obj.line, model);
   }
 
   _onPointerMove(e) {
     if (!this._gesture) return;
+    if (this._gesture.kind) {
+      this._dragTo(this._gesture, this._point(e));
+      this._renderPlan(this._draft);
+      // The typed width follows the drag.
+      const obj = this._objectOf(this._draft, this._gesture.sel);
+      const field = this.shadowRoot.querySelector('.details [data-field="seg-width"]');
+      const metres = obj?.line ? this._toMetres(dist(...obj.line)) : null;
+      if (field && metres !== null) field.value = Math.round(metres * 100);
+      return;
+    }
     const p = this._snap(this._point(e));
     this._gesture.end = p;
     const [a, b] = [this._gesture.start, p];
     if (this._tool === "room") {
       const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
       this._gesture.preview = `<rect class="preview" x="${x}" y="${y}" width="${Math.abs(a[0] - b[0])}" height="${Math.abs(a[1] - b[1])}"/>`;
+      this._gesture.dims = this._dimsForRoom([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]);
     } else {
       const [s, t] = this._snapToEdge(a, b);
       this._gesture.preview = `<line class="preview ${this._tool}" x1="${s[0]}" y1="${s[1]}" x2="${t[0]}" y2="${t[1]}"/>`;
+      this._gesture.dims = this._dimsForSegment([s, t], this._draft);
     }
     this._renderPlan(this._draft);
   }
@@ -1130,6 +1383,12 @@ class ThermalZonesPanel extends HTMLElement {
     if (!g) return;
     this._gesture = null;
     this._svg.releasePointerCapture?.(e.pointerId);
+    if (g.kind) {
+      // A drag is not also a tap: the click that follows changes nothing.
+      this._suppressClick = g.moved;
+      this._render();
+      return;
+    }
     const [a, b] = [g.start, g.end];
     const unit = planUnit(this._draft);
     if (dist(a, b) < unit) { this._render(); return; }
@@ -1144,9 +1403,16 @@ class ThermalZonesPanel extends HTMLElement {
       return;
     }
     const [s, t] = this._snapToEdge(a, b);
+    if (this._tool === "measure") {
+      this._measureLine = [s, t];
+      this._selected = { type: "measure", id: "measure" };
+      this._render();
+      this.shadowRoot.querySelector('.details [data-field="measure-length"]')?.focus();
+      return;
+    }
     // Drawing over a door, window or radiator of the same kind makes it
     // longer instead of adding a second one on top.
-    const kind = { door: "doors", opening: "openings", radiator: "radiators" }[this._tool];
+    const kind = KINDS[this._tool].list;
     const hit = (this._draft[kind] || []).find((o) => o.line && overlapOnWall(o.line, [s, t], unit));
     if (hit) {
       this._change((m) => { m[kind].find((o) => o.id === hit.id).line = spanOnWall(hit.line, [s, t]); });
@@ -1172,6 +1438,7 @@ class ThermalZonesPanel extends HTMLElement {
   }
 
   _onPlanClick(e) {
+    if (this._suppressClick) { this._suppressClick = false; return; }
     const target = e.target.closest?.("[data-type]") || e.target;
     if (this._editing && this._tool === "polygon") {
       const p = this._snap(this._point(e));
@@ -1288,9 +1555,42 @@ class ThermalZonesPanel extends HTMLElement {
     this._applyField(field, e.target.value);
   }
 
+  // A typed value that cannot be taken: say so, and show the old one again.
+  _refuseInput() {
+    this._toast(this.tr("not_taken"));
+    this._render();
+  }
+
   _applyField(field, value) {
     if (!this._editing) return;
     const sel = this._selected;
+    if (field === "measure-length") {
+      const metres = parseFloat(String(value).replace(",", "."));
+      if (!(metres > 0) || !this._measureLine) { this._refuseInput(); return; }
+      const units = dist(...this._measureLine);
+      this._change((m) => { m.plan.scale = units / metres; });
+      return;
+    }
+    if (field === "seg-width" || field === "room-width" || field === "room-depth") {
+      const cm = parseFloat(String(value).replace(",", "."));
+      const units = cm > 0 ? this._toUnits(cm / 100) : null;
+      if (!units) { this._refuseInput(); return; }
+      this._change((m) => {
+        const obj = this._objectOf(m, sel);
+        if (!obj) return;
+        if (field === "seg-width") {
+          // Around its middle, on its wall and no further than its corners.
+          const wall = this._wallOf(obj.line, m) || obj.line;
+          obj.line = segmentOnWall(wall, mid(...obj.line), units);
+        } else {
+          const [x0, y0, x1, y1] = rectOf(obj.shape);
+          const axis = field === "room-width" ? 0 : 1, far = field === "room-width" ? x1 : y1;
+          const near = field === "room-width" ? x0 : y0;
+          obj.shape = obj.shape.map((q) => (q[axis] === far ? (axis ? [q[0], near + units] : [near + units, q[1]]) : q));
+        }
+      });
+      return;
+    }
     this._change((m) => {
       if (field === "room-area") {
         if (sel.type === "shape") {
@@ -1308,17 +1608,17 @@ class ThermalZonesPanel extends HTMLElement {
           for (const h of m.radiators || []) if (h.area_id === old) h.area_id = value;
         }
       }
-      const door = m.doors.find((d) => d.id === sel?.id);
+      const door = sel?.type === "door" ? this._objectOf(m, sel) : null;
       if (field === "door-a" && door) door.areas[0] = value;
       if (field === "door-b" && door) door.areas[1] = value;
       if (field === "door-sensor" && door) door.entity_id = value || null;
-      const opening = m.openings.find((o) => o.id === sel?.id);
+      const opening = sel?.type === "opening" ? this._objectOf(m, sel) : null;
       if (field === "opening-area" && opening) opening.area_id = value;
       if (field === "opening-sensor" && opening) opening.entity_id = value;
-      const room = sel?.type === "room" ? m.rooms.find((r) => r.area_id === sel.id) : null;
+      const room = sel?.type === "room" ? this._objectOf(m, sel) : null;
       if (field === "room-temperature" && room) room.temperature_entity_id = value || null;
       if (field === "room-heating-add" && room && value) room.heating_entity_ids = [...(room.heating_entity_ids || []), value];
-      const radiator = (m.radiators || []).find((h) => h.id === sel?.id);
+      const radiator = sel?.type === "radiator" ? this._objectOf(m, sel) : null;
       if (field === "radiator-area" && radiator) radiator.area_id = value;
       if (field === "radiator-entity" && radiator) radiator.entity_id = value || null;
       if (field === "opening-delay" && opening) opening.delay = Math.max(0, Math.min(this._maxDelay, parseInt(value, 10) || 0));
@@ -1428,6 +1728,8 @@ class ThermalZonesPanel extends HTMLElement {
       case "tool":
         this._tool = el.dataset.tool;
         this._polygon = null;
+        this._measureLine = null;
+        if (this._selected?.type === "measure") this._selected = null;
         this._render();
         break;
       case "import":
@@ -1455,7 +1757,7 @@ class ThermalZonesPanel extends HTMLElement {
       case "heater-remove": {
         const sel = this._selected;
         this._change((m) => {
-          const room = m.rooms.find((r) => r.area_id === sel?.id);
+          const room = this._objectOf(m, sel);
           if (room) room.heating_entity_ids = (room.heating_entity_ids || []).filter((id) => id !== el.dataset.entity);
         });
         break;
@@ -1637,6 +1939,16 @@ g.import .selected { stroke: var(--primary-color) !important; stroke-width: 3px;
 .sym .rib { stroke: var(--tz-wall); stroke-linecap: butt; }
 .sym.selected .radiator, .sym.selected .rib { stroke: var(--tz-select); }
 .legend-text { font-size: 15px; fill: var(--primary-text-color); }
+/* No scale yet: the scale tool carries a dot until one is measured. */
+button.tool.unset { position: relative; }
+button.tool.unset::after { content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--tz-warn); }
+.handle { fill: var(--card-background-color, #fff); stroke: var(--tz-select); cursor: grab; }
+svg.editing .sym.selected, svg.editing .room.selected { cursor: move; }
+.dim { fill: var(--primary-text-color); stroke: var(--card-background-color, #fff); paint-order: stroke; dominant-baseline: middle; pointer-events: none; font-weight: 500; }
+.dimline { stroke: var(--tz-select); stroke-dasharray: 2 2; pointer-events: none; }
+.measure { stroke: var(--tz-select); stroke-linecap: round; pointer-events: none; }
+.pair { display: flex; gap: 8px; }
+.pair > label { flex: 1; min-width: 0; }
 .pick { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 .pick > ha-icon { color: var(--secondary-text-color); }
 .sym.cold .leaf, .sym.cold .swing { stroke: var(--tz-cold-ink); }

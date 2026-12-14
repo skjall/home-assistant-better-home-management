@@ -74,3 +74,12 @@ def test_a_stored_house_without_the_new_fields_still_loads() -> None:
         r.temperature_entity_id is None and r.heating_entity_ids == ()
         for r in house.rooms
     )
+
+
+def test_the_plan_keeps_its_scale() -> None:
+    raw = house_dict()
+    raw["plan"]["scale"] = 52.5
+    house = house_from_dict(raw)
+    assert house.plan.scale == 52.5
+    assert house_from_dict(house_to_dict(house)) == house
+    assert house_from_dict(house_dict()).plan.scale is None

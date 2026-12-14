@@ -74,5 +74,10 @@
   "estimated": "Aus Nachbarräumen",
   "legend_radiator": "Heizkörper",
   "legend_radiator_heating": "Heizkörper heizt",
-  "legend_estimated": "Aus Nachbarräumen"
+  "legend_estimated": "Aus Nachbarräumen",
+  "tool_measure": "Maßstab",
+  "measure_length": "Länge (m)",
+  "width_cm": "Breite (cm)",
+  "depth_cm": "Tiefe (cm)",
+  "not_taken": "Nicht übernommen"
 }

@@ -74,5 +74,10 @@
   "estimated": "From neighbouring rooms",
   "legend_radiator": "Radiator",
   "legend_radiator_heating": "Radiator heating",
-  "legend_estimated": "From neighbouring rooms"
+  "legend_estimated": "From neighbouring rooms",
+  "tool_measure": "Scale",
+  "measure_length": "Length (m)",
+  "width_cm": "Width (cm)",
+  "depth_cm": "Depth (cm)",
+  "not_taken": "Not taken"
 }
