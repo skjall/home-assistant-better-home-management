@@ -98,18 +98,25 @@ function frame(a, b, unit, wall = 0) {
 }
 
 // The hinge is at a; the leaf swings to normal(a, b), or the other side when `flipped`.
-function doorSymbol(state, a, b, unit, wall = 0, flipped = false) {
+// The leaf swung open by 90 degrees from the hinge at a, with its arc.
+// `ghost` draws it faint: where it would go, while it is shut.
+function doorSwing(a, b, n, unit, ghost = false) {
   const width = dist(a, b);
+  const tip = [a[0] + n[0] * width, a[1] + n[1] * width];
+  const cls = ghost ? " ghost" : "";
+  return line(a, tip, `leaf${cls}`, unit * 0.5, ghost ? `stroke-dasharray="${unit * 0.8} ${unit * 0.6}"` : "")
+    + `<path class="swing${cls}" d="M${tip[0]},${tip[1]} A${width},${width} 0 0 ${n[0] * (b[1] - a[1]) - n[1] * (b[0] - a[0]) > 0 ? 1 : 0} ${b[0]},${b[1]} L${a[0]},${a[1]} Z" style="stroke-width:${unit * 0.25}"/>`;
+}
+
+// `showSwing`: also draw where a shut leaf would swing, for editing.
+function doorSymbol(state, a, b, unit, wall = 0, flipped = false, showSwing = false) {
   const n = normal(a, b).map((v) => (flipped ? -v : v));
   let out = frame(a, b, unit, wall);
+  if (state === "open") return out + doorSwing(a, b, n, unit);
+  if (showSwing && state !== "passage") out += doorSwing(a, b, n, unit, true);
   if (state === "closed") {
     // Closed: the leaf lies in the gap, as thin as when it stands open.
     out += line(a, b, "leaf", unit * 0.5);
-  } else if (state === "open") {
-    // The leaf swung open by 90 degrees from the hinge at a, with its arc.
-    const tip = [a[0] + n[0] * width, a[1] + n[1] * width];
-    out += line(a, tip, "leaf", unit * 0.5);
-    out += `<path class="swing" d="M${tip[0]},${tip[1]} A${width},${width} 0 0 ${n[0] * (b[1] - a[1]) - n[1] * (b[0] - a[0]) > 0 ? 1 : 0} ${b[0]},${b[1]} L${a[0]},${a[1]} Z" style="stroke-width:${unit * 0.25}"/>`;
   } else if (state === "passage") {
     out += line(a, b, "passage", unit * 0.5, `stroke-dasharray="0 ${unit * 1.3}"`);
   } else {
@@ -755,7 +762,7 @@ class ThermalZonesPanel extends HTMLElement {
       const extra = [st.problems.has(door.id) ? "problem" : "", st.chain.doors.has(door.id) ? "on-chain" : "",
         this._isSelected("door", door.id) ? "selected" : "", st.flowDoors.has(door.id) ? "cold" : ""].join(" ");
       const [a, b] = door.line;
-      parts.push(`<g class="sym ${extra}"><title>${esc(this._doorTitle(door, state))}</title>${doorSymbol(state, a, b, unit, this._drawnWall(door.line, model), door.swing_flipped)}</g>`);
+      parts.push(`<g class="sym ${extra}"><title>${esc(this._doorTitle(door, state))}</title>${doorSymbol(state, a, b, unit, this._drawnWall(door.line, model), door.swing_flipped, this._editing && this._isSelected("door", door.id))}</g>`);
       parts.push(`<line class="hit" data-type="door" data-id="${esc(door.id)}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
       if (state === "unavailable" || state === "missing") parts.push(this._badge(mid(a, b), state === "missing" ? ICON.problem : ICON.unavailable, `badge ${state === "missing" ? "warn" : "muted"}`, unit));
     }
@@ -2440,6 +2447,7 @@ g.import .selected { stroke: var(--primary-color) !important; stroke-width: 3px;
 .sym .jamb { stroke: var(--tz-wall); }
 .sym .leaf { stroke: var(--tz-leaf); }
 .sym .swing { stroke: var(--tz-muted); fill: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+.sym .ghost { opacity: .7; }
 .sym .glass { stroke: color-mix(in srgb, var(--primary-text-color) 10%, transparent); stroke-linecap: butt; }
 .sym .window-halo { stroke: color-mix(in srgb, var(--tz-cold) 25%, transparent); }
 .sym .passage { stroke: var(--tz-muted); stroke-linecap: round; }
