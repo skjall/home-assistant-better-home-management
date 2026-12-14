@@ -16,7 +16,7 @@
       "name": "Thermal zones"
     },
     "room": {
-      "name": "Thermal zone"
+      "name": "{area} thermal zone"
     }
   },
   "entity": {

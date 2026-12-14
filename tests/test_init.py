@@ -242,3 +242,29 @@ async def test_rooms_read_their_sensor_and_heating_and_report_what_is_missing(
     hass.states.async_set("sensor.kitchen_temperature", "unavailable")
     await hass.async_block_till_done()
     assert coordinator.data.temperatures["kitchen"].value == 21.0
+
+
+async def test_a_room_device_is_named_after_its_area(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    registry = dr.async_get(hass)
+    kitchen_id = (DOMAIN, f"{setup_entry.entry_id}_kitchen")
+
+    def name() -> str | None:
+        return next(
+            (
+                d.name
+                for d in dr.async_entries_for_config_entry(
+                    registry, setup_entry.entry_id
+                )
+                if kitchen_id in d.identifiers
+            ),
+            None,
+        )
+
+    assert name() == "Kitchen thermal zone"
+    ar.async_get(hass).async_update("kitchen", name="Cooking")
+    await hass.async_block_till_done()
+    assert name() == "Cooking thermal zone"

@@ -55,6 +55,9 @@ class ThermalZonesEntity(CoordinatorEntity[ThermalZonesCoordinator]):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, scope)},
             entry_type=DeviceEntryType.SERVICE,
+            # Named after its room like any device there, so the house's
+            # naming (area, device, what it is) reads right.
             translation_key="room",
+            translation_placeholders={"area": name},
             suggested_area=name,
         )

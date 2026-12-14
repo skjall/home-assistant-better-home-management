@@ -5,8 +5,9 @@ from __future__ import annotations
 import probatio
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.typing import ConfigType
@@ -50,6 +51,27 @@ async def async_setup_entry(
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     _remove_stale_devices(hass, entry)
+
+    @callback
+    def _area_renamed(event: Event[ar.EventAreaRegistryUpdatedData]) -> None:
+        """Rename a room's device with its area, as it was named after it."""
+        area_id = event.data["area_id"]
+        area = ar.async_get(hass).async_get_area(area_id)
+        if event.data["action"] != "update" or area is None:
+            return
+        if area_id not in entry.runtime_data.house.area_ids:
+            return
+        dr.async_get(hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, room_identifier(entry.entry_id, area_id))},
+            entry_type=dr.DeviceEntryType.SERVICE,
+            translation_key="room",
+            translation_placeholders={"area": area.name},
+        )
+
+    entry.async_on_unload(
+        hass.bus.async_listen(ar.EVENT_AREA_REGISTRY_UPDATED, _area_renamed)
+    )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Watch only once every entity has subscribed, so none misses a change.
