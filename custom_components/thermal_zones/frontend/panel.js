@@ -199,6 +199,28 @@ function uncoveredParts(a, b, others, tol) {
   return parts.map(([lo, hi]) => [[a[0] + ux * lo, a[1] + uy * lo], [a[0] + ux * hi, a[1] + uy * hi]]);
 }
 
+// Do two segments lie on the same wall and overlap or touch?
+function overlapOnWall(p, q, tol) {
+  const len = dist(p[0], p[1]);
+  if (!len) return false;
+  const ux = (p[1][0] - p[0][0]) / len, uy = (p[1][1] - p[0][1]) / len;
+  const off = (x) => Math.abs((x[0] - p[0][0]) * uy - (x[1] - p[0][1]) * ux);
+  if (off(q[0]) > tol || off(q[1]) > tol) return false;
+  const at = (x) => (x[0] - p[0][0]) * ux + (x[1] - p[0][1]) * uy;
+  const lo = Math.min(at(q[0]), at(q[1])), hi = Math.max(at(q[0]), at(q[1]));
+  return hi >= -tol && lo <= len + tol;
+}
+
+// The segment along p's wall that covers both p and q.
+function spanOnWall(p, q) {
+  const len = dist(p[0], p[1]);
+  const ux = (p[1][0] - p[0][0]) / len, uy = (p[1][1] - p[0][1]) / len;
+  const at = (x) => (x[0] - p[0][0]) * ux + (x[1] - p[0][1]) * uy;
+  const ts = [0, len, at(q[0]), at(q[1])];
+  const point = (t) => [p[0][0] + ux * t, p[0][1] + uy * t];
+  return [point(Math.min(...ts)), point(Math.max(...ts))];
+}
+
 const edges = (shape) => shape.map((p, i) => [p, shape[(i + 1) % shape.length]]);
 
 const planUnit = (model) => Math.max(model.plan.width, model.plan.height) / 100;
@@ -1125,6 +1147,16 @@ class ThermalZonesPanel extends HTMLElement {
       return;
     }
     const [s, t] = this._snapToEdge(a, b);
+    // Drawing over a door, window or radiator of the same kind makes it
+    // longer instead of adding a second one on top.
+    const kind = { door: "doors", opening: "openings", radiator: "radiators" }[this._tool];
+    const hit = (this._draft[kind] || []).find((o) => o.line && overlapOnWall(o.line, [s, t], unit));
+    if (hit) {
+      this._change((m) => { m[kind].find((o) => o.id === hit.id).line = spanOnWall(hit.line, [s, t]); });
+      this._selected = { type: this._tool, id: hit.id };
+      this._render();
+      return;
+    }
     const [left, right] = this._areasBeside(s, t);
     if (this._tool === "door") {
       const id = uid("door");
