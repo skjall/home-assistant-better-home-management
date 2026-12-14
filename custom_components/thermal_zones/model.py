@@ -48,6 +48,9 @@ DOOR_SCHEMA = probatio.Schema(
         # None is a passage without a contact: it is always open.
         probatio.Optional("entity_id", default=None): probatio.Any(None, _ID),
         probatio.Optional("line", default=None): _SEGMENT,
+        # The hinge is at the first point of the line; the leaf swings to the
+        # side the line's normal points to, or to the other one when flipped.
+        probatio.Optional("swing_flipped", default=False): bool,
         # A width typed in by hand: moving keeps it, nothing stretches it.
         probatio.Optional("width_locked", default=False): bool,
     }
@@ -137,6 +140,7 @@ class Door:
     areas: tuple[str, str]
     entity_id: str | None = None
     line: tuple[Point, Point] | None = None
+    swing_flipped: bool = False
     width_locked: bool = False
 
 
@@ -231,6 +235,7 @@ def house_from_dict(raw: dict[str, Any]) -> House:
             areas=(door["areas"][0], door["areas"][1]),
             entity_id=door["entity_id"],
             line=_segment(door["line"]),
+            swing_flipped=door["swing_flipped"],
             width_locked=door["width_locked"],
         )
         for door in data["doors"]
@@ -306,6 +311,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "areas": list(d.areas),
                 "entity_id": d.entity_id,
                 "line": points(d.line),
+                "swing_flipped": d.swing_flipped,
                 "width_locked": d.width_locked,
             }
             for d in house.doors

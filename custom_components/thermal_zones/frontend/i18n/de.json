@@ -91,5 +91,9 @@
   "width_locked": "Breite gesperrt",
   "width_free": "Breite frei",
   "inner_wall_cm": "Innenwand (cm)",
-  "outer_wall_cm": "Außenwand (cm)"
+  "outer_wall_cm": "Außenwand (cm)",
+  "opens_into": "Öffnet in",
+  "hinge": "Anschlag",
+  "hinge_left": "Links",
+  "hinge_right": "Rechts"
 }

@@ -101,3 +101,12 @@ def test_the_plan_keeps_its_wall_thickness() -> None:
     assert (house.plan.inner_wall, house.plan.outer_wall) == (0.12, 0.36)
     assert house_from_dict(house_to_dict(house)) == house
     assert house_from_dict(house_dict()).plan.inner_wall == 0.0
+
+
+def test_a_door_keeps_its_swing() -> None:
+    raw = house_dict()
+    raw["doors"][0]["swing_flipped"] = True
+    house = house_from_dict(raw)
+    assert house.doors[0].swing_flipped
+    assert house_from_dict(house_to_dict(house)) == house
+    assert not house_from_dict(house_dict()).doors[0].swing_flipped

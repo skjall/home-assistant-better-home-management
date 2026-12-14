@@ -91,5 +91,9 @@
   "width_locked": "Width locked",
   "width_free": "Width free",
   "inner_wall_cm": "Inner wall (cm)",
-  "outer_wall_cm": "Outer wall (cm)"
+  "outer_wall_cm": "Outer wall (cm)",
+  "opens_into": "Opens into",
+  "hinge": "Hinge",
+  "hinge_left": "Left",
+  "hinge_right": "Right"
 }

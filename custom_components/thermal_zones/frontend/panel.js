@@ -95,9 +95,10 @@ function frame(a, b, unit, wall = 0) {
   return line(a, b, "gap", Math.max(unit * 0.8, wall + unit * 0.3)) + jamb(a) + jamb(b);
 }
 
-function doorSymbol(state, a, b, unit, wall = 0) {
+// The hinge is at a; the leaf swings to normal(a, b), or the other side when `flipped`.
+function doorSymbol(state, a, b, unit, wall = 0, flipped = false) {
   const width = dist(a, b);
-  const n = normal(a, b);
+  const n = normal(a, b).map((v) => (flipped ? -v : v));
   let out = frame(a, b, unit, wall);
   if (state === "closed") {
     // Closed: the leaf fills the gap, a little heavier than the wall.
@@ -244,6 +245,13 @@ function spanOnWall(p, q) {
   const w = alongWall(p[0], p[1]);
   const ts = [0, w.len, w.at(q[0]), w.at(q[1])];
   return [w.point(Math.min(...ts)), w.point(Math.max(...ts))];
+}
+
+// `line` running the same way as `old`: a door's first end is its hinge,
+// so placing it anew must not turn it round.
+function sameWay(old, line) {
+  const dot = (line[1][0] - line[0][0]) * (old[1][0] - old[0][0]) + (line[1][1] - line[0][1]) * (old[1][1] - old[0][1]);
+  return dot < 0 ? [line[1], line[0]] : line;
 }
 
 // A segment of `length` on wall p-q, centred as near `center` as the wall allows.
@@ -700,7 +708,7 @@ class ThermalZonesPanel extends HTMLElement {
       const extra = [st.problems.has(door.id) ? "problem" : "", st.chain.doors.has(door.id) ? "on-chain" : "",
         this._isSelected("door", door.id) ? "selected" : "", st.flowDoors.has(door.id) ? "cold" : ""].join(" ");
       const [a, b] = door.line;
-      parts.push(`<g class="sym ${extra}"><title>${esc(this._doorTitle(door, state))}</title>${doorSymbol(state, a, b, unit, this._drawnWall(door.line, model))}</g>`);
+      parts.push(`<g class="sym ${extra}"><title>${esc(this._doorTitle(door, state))}</title>${doorSymbol(state, a, b, unit, this._drawnWall(door.line, model), door.swing_flipped)}</g>`);
       parts.push(`<line class="hit" data-type="door" data-id="${esc(door.id)}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
       if (state === "unavailable" || state === "missing") parts.push(this._badge(mid(a, b), state === "missing" ? ICON.problem : ICON.unavailable, `badge ${state === "missing" ? "warn" : "muted"}`, unit));
     }
@@ -1081,6 +1089,27 @@ class ThermalZonesPanel extends HTMLElement {
     return [half(side((q) => q[0] === x0)), half(side((q) => q[1] === y0)), half(side((q) => q[0] === x1)), half(side((q) => q[1] === y1))];
   }
 
+  // Which room a door opens into, and its hinge side seen from that room,
+  // as floor plans state it (DIN left/right).
+  _doorSwing(door, model) {
+    const [a, b] = door.line, m = mid(a, b);
+    const ns = normal(a, b).map((v) => (door.swing_flipped ? -v : v));
+    const facing = (areaId) => { const c = this._roomCenter(model, areaId); return c ? (c[0] - m[0]) * ns[0] + (c[1] - m[1]) * ns[1] : 0; };
+    const into = facing(door.areas[1]) > facing(door.areas[0]) ? door.areas[1] : door.areas[0];
+    // Standing in that room, facing the door: its left.
+    const left = [-ns[1], ns[0]];
+    return { into, hinge: (a[0] - m[0]) * left[0] + (a[1] - m[1]) * left[1] > 0 ? "left" : "right" };
+  }
+
+  _swingFields(door, model, choice) {
+    if (!door.line) return "";
+    const swing = this._doorSwing(door, model);
+    const rooms = door.areas.map((id) => ({ value: id, label: this._areaName(id) }));
+    const sides = ["left", "right"].map((v) => ({ value: v, label: this.tr(`hinge_${v}`) }));
+    return `<div class="pair"><label>${esc(this.tr("opens_into"))}${choice("door-into", rooms, swing.into)}</label>
+      <label>${esc(this.tr("hinge"))}${choice("door-hinge", sides, swing.hinge)}</label></div>`;
+  }
+
   // Width, with its lock, and the gaps to the left and right corner, in cm.
   _segmentFields(obj, model) {
     if (!obj.line || !this._hasScale()) return "";
@@ -1334,6 +1363,7 @@ class ThermalZonesPanel extends HTMLElement {
           <label>${esc(this.tr("between"))}${choice("door-a", areaOptions(door.areas[0]), door.areas[0])}</label>
           <label>&nbsp;${choice("door-b", areaOptions(door.areas[1]), door.areas[1])}</label>
           ${this._segmentFields(door, model)}
+          ${this._swingFields(door, model, choice)}
           <label>${esc(this.tr("sensor"))}${choice("door-sensor", sensorOptions(door.entity_id, door.areas, true), door.entity_id || "")}</label>
           ${this._deleteButton(sel.type)}`;
       }
@@ -1513,7 +1543,7 @@ class ThermalZonesPanel extends HTMLElement {
       const c = mid(a0, b0);
       const placed = this._placeOnWall([c[0] + d[0], c[1] + d[1]], dist(a0, b0));
       if (!placed) return;
-      obj.line = placed.line;
+      obj.line = sameWay(orig.line, placed.line);
       // Onto another wall: the rooms beside it are worked out again.
       const before = this._wallOf(orig.line, g.orig);
       if (!before || before.join() !== placed.wall.join()) {
@@ -1593,7 +1623,7 @@ class ThermalZonesPanel extends HTMLElement {
     const hit = (this._draft[kind] || []).find((o) => o.line && overlapOnWall(o.line, [s, t], unit));
     if (hit) {
       if (hit.width_locked) this._toast(this.tr("width_locked"));
-      else this._change((m) => { m[kind].find((o) => o.id === hit.id).line = spanOnWall(hit.line, [s, t]); });
+      else this._change((m) => { m[kind].find((o) => o.id === hit.id).line = sameWay(hit.line, spanOnWall(hit.line, [s, t])); });
       this._selected = { type: this._tool, id: hit.id };
       this._render();
       return;
@@ -1785,7 +1815,7 @@ class ThermalZonesPanel extends HTMLElement {
           // Around its middle, on its wall and no further than its corners.
           // A typed width is the real one: it is locked from then on.
           const wall = this._wallOf(obj.line, m) || obj.line;
-          obj.line = segmentOnWall(wall, mid(...obj.line), units);
+          obj.line = sameWay(obj.line, segmentOnWall(wall, mid(...obj.line), units));
           obj.width_locked = true;
         } else {
           const [x0, y0, x1, y1] = rectOf(obj.shape);
@@ -1819,6 +1849,17 @@ class ThermalZonesPanel extends HTMLElement {
       const door = sel?.type === "door" ? this._objectOf(m, sel) : null;
       if (field === "door-a" && door) door.areas[0] = value;
       if (field === "door-b" && door) door.areas[1] = value;
+      if ((field === "door-into" || field === "door-hinge") && door?.line) {
+        const swing = this._doorSwing(door, m);
+        // Into the other room: the leaf swings the other way, the hinge stays.
+        if (field === "door-into" && value !== swing.into) door.swing_flipped = !door.swing_flipped;
+        // The other hinge side: the hinge moves to the other end, the leaf
+        // still swings into the same room.
+        if (field === "door-hinge" && value !== swing.hinge) {
+          door.line = [door.line[1], door.line[0]];
+          door.swing_flipped = !door.swing_flipped;
+        }
+      }
       if (field === "door-sensor" && door) door.entity_id = value || null;
       const opening = sel?.type === "opening" ? this._objectOf(m, sel) : null;
       if (field === "opening-area" && opening) opening.area_id = value;
