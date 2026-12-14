@@ -87,17 +87,18 @@ function normal(a, b) {
 const line = (a, b, cls, w, extra = "") =>
   `<line class="${cls}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" style="stroke-width:${w}" ${extra}/>`;
 
-function frame(a, b, unit) {
+// `wall` is the thickness of the wall it sits in, when walls are drawn thick.
+function frame(a, b, unit, wall = 0) {
   const n = normal(a, b);
-  const j = unit * 0.9;
+  const j = Math.max(unit * 0.9, wall / 2 + unit * 0.3);
   const jamb = (p) => line([p[0] + n[0] * j, p[1] + n[1] * j], [p[0] - n[0] * j, p[1] - n[1] * j], "jamb", unit * 0.45);
-  return line(a, b, "gap", unit * 0.8) + jamb(a) + jamb(b);
+  return line(a, b, "gap", Math.max(unit * 0.8, wall + unit * 0.3)) + jamb(a) + jamb(b);
 }
 
-function doorSymbol(state, a, b, unit) {
+function doorSymbol(state, a, b, unit, wall = 0) {
   const width = dist(a, b);
   const n = normal(a, b);
-  let out = frame(a, b, unit);
+  let out = frame(a, b, unit, wall);
   if (state === "closed") {
     // Closed: the leaf fills the gap, a little heavier than the wall.
     out += line(a, b, "leaf", unit * 1.0);
@@ -114,11 +115,11 @@ function doorSymbol(state, a, b, unit) {
   return out;
 }
 
-function windowSymbol(look, a, b, unit) {
+function windowSymbol(look, a, b, unit, wall = 0) {
   const n = normal(a, b);
   const o = unit * 0.35;
   const shift = (p, k) => [p[0] + n[0] * o * k, p[1] + n[1] * o * k];
-  let out = frame(a, b, unit);
+  let out = frame(a, b, unit, wall);
   if (look === "closed") {
     out += line(a, b, "glass", unit * 0.7);
     out += line(shift(a, 1), shift(b, 1), "pane", unit * 0.25) + line(shift(a, -1), shift(b, -1), "pane", unit * 0.25);
@@ -253,6 +254,10 @@ function segmentOnWall([p, q], center, length) {
   return [w.point(at - half), w.point(at + half)];
 }
 
+// Real lengths: metres in the model, cm on screen.
+const metresToCm = (m) => Math.round(m * 1000) / 10;
+const cmToMetres = (cm) => cm / 100;
+
 // A typed number; a decimal comma counts like a point.
 const parseNumber = (value) => parseFloat(String(value).replace(",", "."));
 
@@ -358,6 +363,7 @@ class ThermalZonesPanel extends HTMLElement {
   }
 
   get _maxDelay() { return this._panel?.config?.max_delay ?? 0; }
+  get _maxWall() { return this._panel?.config?.max_wall ?? 0; }
 
   get _isAdmin() { return !!this._hass?.user?.is_admin; }
   get _editing() { return this._draft !== null; }
@@ -653,6 +659,20 @@ class ThermalZonesPanel extends HTMLElement {
       if (affected) parts.push(`<polygon class="hatch ${st.chain.rooms.has(room.area_id) ? "on-chain" : ""}" points="${room.shape.map((p) => p.join(",")).join(" ")}"/>`);
     }
 
+    // While editing, walls at their real thickness: sizes end at their faces,
+    // so the faces have to be visible. Doors and windows cut their gap through.
+    if (this._wallsDrawn()) {
+      for (const room of shaped) {
+        for (const edge of edges(room.shape)) {
+          // A wall can be shared along part of it only: each part at its own thickness.
+          const outer = this._outerParts(edge, room, model);
+          const inner = this._toUnits(model.plan.inner_wall), out = this._toUnits(model.plan.outer_wall);
+          const body = ([a, b], w) => (w ? `<line class="wallbody" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" style="stroke-width:${w}"/>` : "");
+          parts.push(body(edge, inner) + outer.map((part) => body(part, out)).join(""));
+        }
+      }
+    }
+
     // Flow arrows: from each room on a cold path, across the door, into the next.
     const flows = new Set();
     for (const cause of Object.values(st.affected)) {
@@ -680,7 +700,7 @@ class ThermalZonesPanel extends HTMLElement {
       const extra = [st.problems.has(door.id) ? "problem" : "", st.chain.doors.has(door.id) ? "on-chain" : "",
         this._isSelected("door", door.id) ? "selected" : "", st.flowDoors.has(door.id) ? "cold" : ""].join(" ");
       const [a, b] = door.line;
-      parts.push(`<g class="sym ${extra}"><title>${esc(this._doorTitle(door, state))}</title>${doorSymbol(state, a, b, unit)}</g>`);
+      parts.push(`<g class="sym ${extra}"><title>${esc(this._doorTitle(door, state))}</title>${doorSymbol(state, a, b, unit, this._drawnWall(door.line, model))}</g>`);
       parts.push(`<line class="hit" data-type="door" data-id="${esc(door.id)}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
       if (state === "unavailable" || state === "missing") parts.push(this._badge(mid(a, b), state === "missing" ? ICON.problem : ICON.unavailable, `badge ${state === "missing" ? "warn" : "muted"}`, unit));
     }
@@ -693,7 +713,7 @@ class ThermalZonesPanel extends HTMLElement {
       const look = state === "open" ? (counting ? "source" : pending ? "pending" : "open") : state;
       const extra = [st.chain.sources.has(opening.id) ? "on-chain" : "", this._isSelected("opening", opening.id) ? "selected" : ""].join(" ");
       const [a, b] = opening.line;
-      parts.push(`<g class="sym opening ${extra}"><title>${esc(this._openingName(opening))}</title>${windowSymbol(look, a, b, unit)}</g>`);
+      parts.push(`<g class="sym opening ${extra}"><title>${esc(this._openingName(opening))}</title>${windowSymbol(look, a, b, unit, this._drawnWall(opening.line, model))}</g>`);
       parts.push(`<line class="hit" data-type="opening" data-id="${esc(opening.id)}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
       const m = mid(a, b);
       if (look === "source") parts.push(this._badge(m, ICON.source, "badge cold", unit));
@@ -1008,7 +1028,57 @@ class ThermalZonesPanel extends HTMLElement {
     const leftward = [-n[1], n[0]];
     const score = (q) => q[0] * leftward[0] + q[1] * leftward[1];
     const [left, right] = score(wall[0]) >= score(wall[1]) ? wall : [wall[1], wall[0]];
-    return { wall: [left, right], n, w: alongWall(left, right) };
+    // The walls meeting this one at each corner: sizes end at their face.
+    const sides = edges(room.shape);
+    const i = sides.findIndex(([p, q]) => p === wall[0] && q === wall[1]);
+    // Taken just beside the corner, on the wall that meets it there.
+    const nearCorner = (edge, corner) => { const w = alongWall(corner, corner === edge[0] ? edge[1] : edge[0]); return w.point(Math.min(w.len / 2, planUnit(model))); };
+    const prev = sides[(i - 1 + sides.length) % sides.length], next = sides[(i + 1) % sides.length];
+    const before = this._wallHalf(prev, room, model, nearCorner(prev, wall[0]));
+    const after = this._wallHalf(next, room, model, nearCorner(next, wall[1]));
+    const inset = left === wall[0] ? [before, after] : [after, before];
+    return { wall: [left, right], n, w: alongWall(left, right), inset };
+  }
+
+  // The parts of a room's wall no other room shares: outer wall there,
+  // inner wall elsewhere.
+  _outerParts(edge, room, model) {
+    const others = model.rooms.filter((o) => o !== room && o.shape).flatMap((o) => edges(o.shape));
+    return uncoveredParts(edge[0], edge[1], others, planUnit(model) * 0.8);
+  }
+
+  // Half the thickness of a room's wall near `point`, in plan units:
+  // outlines run along the middle of the walls.
+  _wallHalf(edge, room, model, point = mid(...edge)) {
+    const outer = this._outerParts(edge, room, model).some(([a, b]) => {
+      const w = alongWall(a, b);
+      return w.off(point) < 0.01 && w.at(point) >= -0.01 && w.at(point) <= w.len + 0.01;
+    });
+    const metres = outer ? model.plan.outer_wall : model.plan.inner_wall;
+    return metres ? this._toUnits(metres / 2) || 0 : 0;
+  }
+
+  // Walls are drawn at their thickness while editing, once sizes are real.
+  _wallsDrawn() {
+    return this._editing && this._hasScale();
+  }
+
+  // The thickness of the wall a door or window sits in, as drawn.
+  _drawnWall(segment, model) {
+    if (!this._wallsDrawn() || !segment) return 0;
+    const wall = this._wallOf(segment, model);
+    const room = wall && model.rooms.find((r) => r.shape && edges(r.shape).some(([p, q]) => p === wall[0] && q === wall[1]));
+    return room ? this._wallHalf(wall, room, model, mid(...segment)) * 2 : 0;
+  }
+
+  // How far each side of a rectangle's outline lies inside its walls:
+  // [left, top, right, bottom] in plan units.
+  _roomInsets(shape, model) {
+    const room = model.rooms.find((r) => r.shape === shape) || { shape };
+    const [x0, y0, x1, y1] = bbox(shape);
+    const side = (test) => edges(shape).find(([p, q]) => test(p) && test(q));
+    const half = (edge) => (edge ? this._wallHalf(edge, room, model) : 0);  // its middle decides
+    return [half(side((q) => q[0] === x0)), half(side((q) => q[1] === y0)), half(side((q) => q[0] === x1)), half(side((q) => q[1] === y1))];
   }
 
   // Width, with its lock, and the gaps to the left and right corner, in cm.
@@ -1029,9 +1099,10 @@ class ThermalZonesPanel extends HTMLElement {
   _roomSizeFields(room, model) {
     const box = rectOf(room.shape);
     if (!box || !model.plan.scale) return "";
-    const cm = (v) => this._toCm(v);
-    return `<div class="pair"><label>${esc(this.tr("width_cm"))}<input type="number" min="1" step="1" data-field="room-width" value="${cm(box[2] - box[0])}"></label>
-      <label>${esc(this.tr("depth_cm"))}<input type="number" min="1" step="1" data-field="room-depth" value="${cm(box[3] - box[1])}"></label></div>`;
+    // Inside, from wall face to wall face.
+    const [l, t, r, b] = this._roomInsets(room.shape, model);
+    return `<div class="pair"><label>${esc(this.tr("width_cm"))}<input type="number" min="1" step="1" data-field="room-width" value="${this._toCm(box[2] - box[0] - l - r)}"></label>
+      <label>${esc(this.tr("depth_cm"))}<input type="number" min="1" step="1" data-field="room-depth" value="${this._toCm(box[3] - box[1] - t - b)}"></label></div>`;
   }
 
   // Only what sits in one of `areas`: a contact between two rooms is in one
@@ -1089,18 +1160,18 @@ class ThermalZonesPanel extends HTMLElement {
   }
 
   _toCm(units) {
-    return Math.round(this._toMetres(units) * 100);
+    return Math.round(metresToCm(this._toMetres(units)));
   }
 
   // Width and the gaps to the left and right corner of its wall, in cm;
   // gaps are null off a wall.
   _segmentSizes(line, model) {
-    const { wall, w } = this._wallFrame(line, model);
+    const { wall, w, inset } = this._wallFrame(line, model);
     const ts = wall ? line.map((q) => w.at(q)) : [];
     return {
       "seg-width": this._toCm(dist(...line)),
-      "seg-left": wall ? this._toCm(Math.min(...ts)) : null,
-      "seg-right": wall ? this._toCm(w.len - Math.max(...ts)) : null,
+      "seg-left": wall ? this._toCm(Math.min(...ts) - inset[0]) : null,
+      "seg-right": wall ? this._toCm(w.len - inset[1] - Math.max(...ts)) : null,
     };
   }
 
@@ -1210,19 +1281,22 @@ class ThermalZonesPanel extends HTMLElement {
   // Own length and the gaps to both corners of its wall, as one chain inside the room.
   _dimsForSegment(line, model) {
     if (!this._hasScale()) return "";
-    const { wall, n, w } = this._wallFrame(line, model);
+    const { wall, n, w, inset } = this._wallFrame(line, model);
     if (!wall) return this._dimChain(line, n);
-    const points = [wall[0], wall[1], line[0], line[1]].sort((p, q) => w.at(p) - w.at(q));
+    // The chain runs from wall face to wall face, not from corner to corner.
+    const faces = [w.point(inset[0]), w.point(w.len - inset[1])];
+    const points = [...faces, line[0], line[1]].sort((p, q) => w.at(p) - w.at(q));
     // Ends that sit on a corner add no gap.
     const kept = points.filter((q, i) => i === 0 || dist(q, points[i - 1]) > this._screen(1));
     return this._dimChain(kept, n);
   }
 
   // Width along the top, depth along the right, outside the outline.
-  _dimsForRoom(shape) {
+  _dimsForRoom(shape, model) {
     if (!this._hasScale()) return "";
     const [x0, y0, x1, y1] = bbox(shape);
-    return this._dimChain([[x0, y0], [x1, y0]], [0, -1]) + this._dimChain([[x1, y0], [x1, y1]], [1, 0]);
+    const [l, t, rt, b] = this._roomInsets(shape, model);
+    return this._dimChain([[x0 + l, y0], [x1 - rt, y0]], [0, -1]) + this._dimChain([[x1, y0 + t], [x1, y1 - b]], [1, 0]);
   }
 
   // Which side of wall a-b faces into the room, as 1 or -1 along normal().
@@ -1275,10 +1349,13 @@ class ThermalZonesPanel extends HTMLElement {
           ${this._deleteButton(sel.type)}`;
       }
     }
-    if (sel?.type === "measure" && this._measureLine) {
-      const metres = this._toMetres(dist(...this._measureLine));
+    if (this._tool === "measure") {
+      const metres = this._measureLine ? this._toMetres(dist(...this._measureLine)) : null;
+      const wallCm = (v) => metresToCm(v || 0);
       return `<div class="head"><h2>${esc(this.tr("tool_measure"))}</h2></div>
-        <label>${esc(this.tr("measure_length"))}<input type="number" min="0.01" step="0.01" data-field="measure-length" value="${metres === null ? "" : metres.toFixed(2)}"></label>`;
+        ${this._measureLine ? `<label>${esc(this.tr("measure_length"))}<input type="number" min="0.01" step="0.01" data-field="measure-length" value="${metres === null ? "" : metres.toFixed(2)}"></label>` : ""}
+        <div class="pair"><label>${esc(this.tr("inner_wall_cm"))}<input type="number" min="0" step="0.5" data-field="inner-wall" value="${wallCm(model.plan.inner_wall)}"></label>
+        <label>${esc(this.tr("outer_wall_cm"))}<input type="number" min="0" step="0.5" data-field="outer-wall" value="${wallCm(model.plan.outer_wall)}"></label></div>`;
     }
     if (sel?.type === "radiator") {
       const radiator = this._objectOf(model, sel);
@@ -1420,7 +1497,7 @@ class ThermalZonesPanel extends HTMLElement {
           }
         }
       }
-      g.dims = this._dimsForRoom(obj.shape);
+      g.dims = this._dimsForRoom(obj.shape, model);
       return;
     }
     const [a0, b0] = orig.line;
@@ -1469,7 +1546,7 @@ class ThermalZonesPanel extends HTMLElement {
     if (this._tool === "room") {
       const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
       this._gesture.preview = `<rect class="preview" x="${x}" y="${y}" width="${Math.abs(a[0] - b[0])}" height="${Math.abs(a[1] - b[1])}"/>`;
-      this._gesture.dims = this._dimsForRoom([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]);
+      this._gesture.dims = this._dimsForRoom([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]], this._draft);
     } else {
       const [s, t] = this._snapToEdge(a, b);
       this._gesture.preview = `<line class="preview ${this._tool}" x1="${s[0]}" y1="${s[1]}" x2="${t[0]}" y2="${t[1]}"/>`;
@@ -1665,6 +1742,12 @@ class ThermalZonesPanel extends HTMLElement {
   _applyField(field, value) {
     if (!this._editing) return;
     const sel = this._selected;
+    if (field === "inner-wall" || field === "outer-wall") {
+      const cm = parseNumber(value);
+      if (!(cm >= 0) || cmToMetres(cm) > this._maxWall) { this._refuseInput(); return; }
+      this._change((m) => { m.plan[field === "inner-wall" ? "inner_wall" : "outer_wall"] = cmToMetres(cm); });
+      return;
+    }
     if (field === "measure-length") {
       const metres = parseNumber(value);
       if (!(metres > 0) || !this._measureLine) { this._refuseInput(); return; }
@@ -1675,12 +1758,13 @@ class ThermalZonesPanel extends HTMLElement {
     if (field === "seg-left" || field === "seg-right") {
       // Moves it along its wall; its width stays.
       const cm = parseNumber(value);
-      const units = cm >= 0 ? this._toUnits(cm / 100) : null;
+      const units = cm >= 0 ? this._toUnits(cmToMetres(cm)) : null;
       const obj = this._objectOf(this._draft, sel);
-      const { wall, w } = obj?.line ? this._wallFrame(obj.line, this._draft) : {};
+      const { wall, w, inset } = obj?.line ? this._wallFrame(obj.line, this._draft) : {};
       const width = obj?.line ? dist(...obj.line) : 0;
-      if (units === null || !wall || units + width > w.len + 0.01) { this._refuseInput(); return; }
-      const start = field === "seg-left" ? units : w.len - units - width;
+      // From the face of the wall it meets, and no further than the other face.
+      if (units === null || !wall || units + width > w.len - inset[0] - inset[1] + 0.01) { this._refuseInput(); return; }
+      const start = field === "seg-left" ? inset[0] + units : w.len - inset[1] - units - width;
       this._change((m) => {
         const o = this._objectOf(m, sel);
         // Keep which end is which: a door's ends say where it hinges.
@@ -1692,7 +1776,7 @@ class ThermalZonesPanel extends HTMLElement {
     }
     if (field === "seg-width" || field === "room-width" || field === "room-depth") {
       const cm = parseNumber(value);
-      const units = cm > 0 ? this._toUnits(cm / 100) : null;
+      const units = cm > 0 ? this._toUnits(cmToMetres(cm)) : null;
       if (!units) { this._refuseInput(); return; }
       this._change((m) => {
         const obj = this._objectOf(m, sel);
@@ -1705,9 +1789,12 @@ class ThermalZonesPanel extends HTMLElement {
           obj.width_locked = true;
         } else {
           const [x0, y0, x1, y1] = rectOf(obj.shape);
+          const [l, t, rt, b] = this._roomInsets(obj.shape, m);
           const axis = field === "room-width" ? 0 : 1, far = field === "room-width" ? x1 : y1;
           const near = field === "room-width" ? x0 : y0;
-          obj.shape = obj.shape.map((q) => (q[axis] === far ? (axis ? [q[0], near + units] : [near + units, q[1]]) : q));
+          // The typed size is inside the walls; the outline runs along their middle.
+          const span = units + (axis ? t + b : l + rt);
+          obj.shape = obj.shape.map((q) => (q[axis] === far ? (axis ? [q[0], near + span] : [near + span, q[1]]) : q));
         }
       });
       return;
@@ -2074,6 +2161,7 @@ button.icon[aria-pressed="true"] ha-icon { color: var(--primary-color); }
 svg.editing .sym.selected, svg.editing .room.selected { cursor: move; }
 .dim { fill: var(--primary-text-color); stroke: var(--card-background-color, #fff); paint-order: stroke; dominant-baseline: middle; pointer-events: none; font-weight: 500; }
 svg.dimming .label-fo { opacity: .15; }
+.wallbody { stroke: var(--tz-wall); stroke-linecap: square; pointer-events: none; }
 .dimline { stroke: var(--primary-text-color); pointer-events: none; }
 .dimline.leader { stroke-dasharray: 1.5 1.5; stroke-opacity: .7; }
 .measure { stroke: var(--tz-select); stroke-linecap: round; pointer-events: none; }

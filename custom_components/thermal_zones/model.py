@@ -16,7 +16,7 @@ from typing import Any
 
 import probatio
 
-from .const import MAX_DELAY_SECONDS
+from .const import MAX_DELAY_SECONDS, MAX_WALL_METRES
 
 type Point = tuple[float, float]
 
@@ -94,6 +94,15 @@ PLAN_SCHEMA = probatio.Schema(
         probatio.Optional("scale", default=None): probatio.Any(
             None, probatio.All(probatio.Coerce(float), probatio.Range(min=0.001))
         ),
+        # Wall thickness in metres: sizes are shown from wall face to wall
+        # face, while the outlines run along the middle of the walls. Inner
+        # walls part two rooms, outer walls do not.
+        probatio.Optional("inner_wall", default=0.0): probatio.All(
+            probatio.Coerce(float), probatio.Range(min=0, max=MAX_WALL_METRES)
+        ),
+        probatio.Optional("outer_wall", default=0.0): probatio.All(
+            probatio.Coerce(float), probatio.Range(min=0, max=MAX_WALL_METRES)
+        ),
     }
 )
 
@@ -162,6 +171,8 @@ class Plan:
     height: float = 700
     svg: str | None = None
     scale: float | None = None
+    inner_wall: float = 0.0
+    outer_wall: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,6 +264,8 @@ def house_from_dict(raw: dict[str, Any]) -> House:
             height=plan["height"],
             svg=plan["svg"],
             scale=plan["scale"],
+            inner_wall=plan["inner_wall"],
+            outer_wall=plan["outer_wall"],
         ),
         rooms=rooms,
         doors=doors,
@@ -274,6 +287,8 @@ def house_to_dict(house: House) -> dict[str, Any]:
             "height": house.plan.height,
             "svg": house.plan.svg,
             "scale": house.plan.scale,
+            "inner_wall": house.plan.inner_wall,
+            "outer_wall": house.plan.outer_wall,
         },
         "rooms": [
             {

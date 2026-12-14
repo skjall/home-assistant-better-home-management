@@ -92,3 +92,12 @@ def test_a_typed_width_stays_locked() -> None:
     assert house.doors[0].width_locked
     assert house_from_dict(house_to_dict(house)) == house
     assert not house_from_dict(house_dict()).doors[0].width_locked
+
+
+def test_the_plan_keeps_its_wall_thickness() -> None:
+    raw = house_dict()
+    raw["plan"].update(inner_wall=0.12, outer_wall=0.36)
+    house = house_from_dict(raw)
+    assert (house.plan.inner_wall, house.plan.outer_wall) == (0.12, 0.36)
+    assert house_from_dict(house_to_dict(house)) == house
+    assert house_from_dict(house_dict()).plan.inner_wall == 0.0

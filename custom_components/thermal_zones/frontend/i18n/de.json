@@ -89,5 +89,7 @@
   "gap_left_cm": "Links (cm)",
   "gap_right_cm": "Rechts (cm)",
   "width_locked": "Breite gesperrt",
-  "width_free": "Breite frei"
+  "width_free": "Breite frei",
+  "inner_wall_cm": "Innenwand (cm)",
+  "outer_wall_cm": "Außenwand (cm)"
 }

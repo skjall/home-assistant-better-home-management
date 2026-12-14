@@ -20,3 +20,5 @@ MAX_SVG_BYTES: Final = 2_000_000
 # How long an opening must stay open before it counts, when the user asks for
 # a delay. A front door that someone walks through cools nothing down.
 MAX_DELAY_SECONDS: Final = 3600
+# Thickest wall the plan takes, in metres.
+MAX_WALL_METRES: Final = 2.0
