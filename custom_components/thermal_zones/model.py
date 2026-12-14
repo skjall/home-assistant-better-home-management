@@ -48,6 +48,8 @@ DOOR_SCHEMA = probatio.Schema(
         # None is a passage without a contact: it is always open.
         probatio.Optional("entity_id", default=None): probatio.Any(None, _ID),
         probatio.Optional("line", default=None): _SEGMENT,
+        # A width typed in by hand: moving keeps it, nothing stretches it.
+        probatio.Optional("width_locked", default=False): bool,
     }
 )
 
@@ -61,6 +63,8 @@ OPENING_SCHEMA = probatio.Schema(
             probatio.Coerce(int), probatio.Range(min=0, max=MAX_DELAY_SECONDS)
         ),
         probatio.Optional("line", default=None): _SEGMENT,
+        # A width typed in by hand: moving keeps it, nothing stretches it.
+        probatio.Optional("width_locked", default=False): bool,
     }
 )
 
@@ -71,6 +75,8 @@ RADIATOR_SCHEMA = probatio.Schema(
         # The thermostat on it; a radiator without one is only drawn.
         probatio.Optional("entity_id", default=None): probatio.Any(None, _ID),
         probatio.Optional("line", default=None): _SEGMENT,
+        # A width typed in by hand: moving keeps it, nothing stretches it.
+        probatio.Optional("width_locked", default=False): bool,
     }
 )
 
@@ -122,6 +128,7 @@ class Door:
     areas: tuple[str, str]
     entity_id: str | None = None
     line: tuple[Point, Point] | None = None
+    width_locked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +140,7 @@ class Opening:
     entity_id: str | None = None
     delay: int = 0
     line: tuple[Point, Point] | None = None
+    width_locked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +151,7 @@ class Radiator:
     area_id: str
     entity_id: str | None = None
     line: tuple[Point, Point] | None = None
+    width_locked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +220,7 @@ def house_from_dict(raw: dict[str, Any]) -> House:
             areas=(door["areas"][0], door["areas"][1]),
             entity_id=door["entity_id"],
             line=_segment(door["line"]),
+            width_locked=door["width_locked"],
         )
         for door in data["doors"]
     )
@@ -221,6 +231,7 @@ def house_from_dict(raw: dict[str, Any]) -> House:
             entity_id=opening["entity_id"],
             delay=opening["delay"],
             line=_segment(opening["line"]),
+            width_locked=opening["width_locked"],
         )
         for opening in data["openings"]
     )
@@ -230,6 +241,7 @@ def house_from_dict(raw: dict[str, Any]) -> House:
             area_id=radiator["area_id"],
             entity_id=radiator["entity_id"],
             line=_segment(radiator["line"]),
+            width_locked=radiator["width_locked"],
         )
         for radiator in data["radiators"]
     )
@@ -279,6 +291,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "areas": list(d.areas),
                 "entity_id": d.entity_id,
                 "line": points(d.line),
+                "width_locked": d.width_locked,
             }
             for d in house.doors
         ],
@@ -289,6 +302,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "entity_id": o.entity_id,
                 "delay": o.delay,
                 "line": points(o.line),
+                "width_locked": o.width_locked,
             }
             for o in house.openings
         ],
@@ -298,6 +312,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "area_id": h.area_id,
                 "entity_id": h.entity_id,
                 "line": points(h.line),
+                "width_locked": h.width_locked,
             }
             for h in house.radiators
         ],

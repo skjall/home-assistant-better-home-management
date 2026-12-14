@@ -83,3 +83,12 @@ def test_the_plan_keeps_its_scale() -> None:
     assert house.plan.scale == 52.5
     assert house_from_dict(house_to_dict(house)) == house
     assert house_from_dict(house_dict()).plan.scale is None
+
+
+def test_a_typed_width_stays_locked() -> None:
+    raw = house_dict()
+    raw["doors"][0]["width_locked"] = True
+    house = house_from_dict(raw)
+    assert house.doors[0].width_locked
+    assert house_from_dict(house_to_dict(house)) == house
+    assert not house_from_dict(house_dict()).doors[0].width_locked

@@ -85,5 +85,9 @@
   "delete_opening": "Fenster entfernen",
   "delete_radiator": "Heizkörper entfernen",
   "choose_other": "Andere wählen",
-  "remove_named": "{name} entfernen"
+  "remove_named": "{name} entfernen",
+  "gap_left_cm": "Links (cm)",
+  "gap_right_cm": "Rechts (cm)",
+  "width_locked": "Breite gesperrt",
+  "width_free": "Breite frei"
 }
