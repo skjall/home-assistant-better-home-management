@@ -841,7 +841,11 @@ class ThermalZonesPanel extends HTMLElement {
     else if (this._editing && this._tool === "select" && this._selected) {
       const obj = this._objectOf(model, this._selected);
       if (obj?.line) parts.push(this._dimsForSegment(obj.line, model));
-      else if (obj?.shape) parts.push(this._dimsForRoom(obj.shape, model) + this._dimsForRoomWalls(obj, model));
+      else if (obj?.shape) {
+        // All chains of the room share one set of placed numbers.
+        const taken = [];
+        parts.push(this._dimsForRoom(obj.shape, model, taken) + this._dimsForRoomWalls(obj, model, taken));
+      }
     }
     if (this._polygon?.length) {
       const pts = this._polygon.map((p) => p.join(",")).join(" ");
@@ -1162,7 +1166,7 @@ class ThermalZonesPanel extends HTMLElement {
   // inside the room as drawings do: one chain per kind, each in its own
   // row - doors and windows nearest the wall, radiators beyond - so that
   // things overlapping on a wall never share a chain.
-  _dimsForRoomWalls(room, model) {
+  _dimsForRoomWalls(room, model, taken = []) {
     if (!this._hasScale() || !room.shape) return "";
     const tol = planUnit(model) * 0.8;
     const kinds = [
@@ -1180,7 +1184,7 @@ class ThermalZonesPanel extends HTMLElement {
         if (!on.length) continue;
         const points = [w.point(i0), w.point(w.len - i1), ...on.flat()].sort((p, q) => w.at(p) - w.at(q));
         const kept = points.filter((q, k) => k === 0 || dist(q, points[k - 1]) > this._screen(1));
-        out += this._dimChain(kept, n, 14 + row * DIM_ROW_PX);
+        out += this._dimChain(kept, n, 14 + row * DIM_ROW_PX, taken);
         row++;
       }
     }
@@ -1398,7 +1402,10 @@ class ThermalZonesPanel extends HTMLElement {
   // dimension line runs `side` of it (unit normal `n`), extension lines lead
   // to each point, a slash marks each point, and every gap is written along
   // the line. A number that does not fit between its marks moves one row out.
-  _dimChain(points, n, offsetPx = 14) {
+  // `taken` collects the boxes of the numbers already placed by other
+  // chains drawn together with this one; a number that would cover one
+  // moves out a row.
+  _dimChain(points, n, offsetPx = 14, taken = []) {
     // The chain starts clear of the grips, which sit on the measured points.
     const clear = this._handleRadius() + this._screen(2);
     const f = this._screen(11), off = clear + this._screen(offsetPx - 7);
@@ -1419,31 +1426,50 @@ class ThermalZonesPanel extends HTMLElement {
     let angle = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
     if (angle > 90) angle -= 180;
     if (angle <= -90) angle += 180;
-    // Rows beyond the line for numbers too wide for their gap: each takes
-    // the first row where it clears the one before it.
-    const along = alongWall(points[0], points[points.length - 1]);
-    const rowEnds = [];
+    // Each number takes the first free place: in its gap, slid along it,
+    // then rows further out with a thin line down to its gap. Free means
+    // clear of every number already placed, in this chain or the others
+    // drawn with it.
+    const d = [-n[1], n[0]], hh = f * 0.6, step = this._screen(4);
+    // How much of a box is covered by what is already placed.
+    const covered = (q) => taken.reduce((sum, o) => sum + Math.max(0, Math.min(q[2], o[2]) - Math.max(q[0], o[0])) * Math.max(0, Math.min(q[3], o[3]) - Math.max(q[1], o[1])), 0);
     for (let i = 0; i + 1 < points.length; i++) {
       const len = dist(points[i], points[i + 1]);
       const text = this._len(len);
       if (!text || len < this._screen(2)) continue;
       const half = text.length * f * 0.3 + this._screen(3);
-      let row = 0;
-      if (half * 2 > len) {
-        const t = along.at(mid(points[i], points[i + 1]));
-        row = 1;
-        while ((rowEnds[row] ?? -Infinity) > t - half) row++;
-        rowEnds[row] = t + half;
-      }
       const m = mid(at(points[i]), at(points[i + 1]));
-      const c = lift(m, this._screen(6 + row * 12));
-      // A number moved out keeps a thin line down to its gap.
-      if (row) {
-        const e = lift(m, this._screen(row * 12));
-        out += `<line class="dimline leader" x1="${m[0]}" y1="${m[1]}" x2="${e[0]}" y2="${e[1]}" style="stroke-width:${sw * 0.75}"/>`;
+      const u = [(points[i + 1][0] - points[i][0]) / len, (points[i + 1][1] - points[i][1]) / len];
+      const place = (k, sh) => lift([m[0] + u[0] * sh, m[1] + u[1] * sh], this._screen(6 + k * 12));
+      const box = (c) => { const hx = Math.abs(d[0]) * half + Math.abs(n[0]) * hh, hy = Math.abs(d[1]) * half + Math.abs(n[1]) * hh;
+        return [c[0] - hx, c[1] - hy, c[0] + hx, c[1] + hy]; };
+      // Where it may go, in order: in its gap; then rows out, barely slid.
+      // Never past the ends: those are wall faces.
+      const tries = [];
+      const slide = (k, from, to) => { for (let x = from; x <= to + 1e-9; x += step) tries.push(...(x ? [[k, x], [k, -x]] : [[k, 0]])); };
+      if (half * 2 <= len) slide(0, 0, len / 2 - half);
+      slide(1, 0, half);
+      slide(2, 0, len / 2 + half);
+      slide(3, 0, len / 2 + half);
+      // The first free place; if none is free, the least covered one.
+      let best = null, least = Infinity;
+      for (const t of tries) {
+        const c = covered(box(place(...t)));
+        if (c < least - 1e-9) { best = t; least = c; }
+        if (!c) break;
+      }
+      const [k, sh] = best || [half * 2 > len ? 1 : 0, 0];
+      const c = place(k, sh);
+      taken.push(box(c));
+      if (k) {
+        // Square to the chain from the middle of its gap, then along the row.
+        const o = lift(m, this._screen(k * 12)), e = lift([m[0] + u[0] * sh, m[1] + u[1] * sh], this._screen(k * 12));
+        out += `<polyline class="dimline leader" points="${m[0]},${m[1]} ${o[0]},${o[1]} ${e[0]},${e[1]}" style="fill:none;stroke-width:${sw * 0.75}"/>`;
       }
       out += `<text class="dim" x="${c[0]}" y="${c[1]}" text-anchor="middle" transform="rotate(${angle} ${c[0]} ${c[1]})" style="font-size:${f}px;stroke-width:${f * 0.35}">${esc(text)}</text>`;
     }
+    // The chain's own line, so that numbers of later chains keep off it.
+    taken.push([Math.min(a[0], b[0]) - sw, Math.min(a[1], b[1]) - sw, Math.max(a[0], b[0]) + sw, Math.max(a[1], b[1]) + sw]);
     return out;
   }
 
@@ -1461,11 +1487,11 @@ class ThermalZonesPanel extends HTMLElement {
   }
 
   // Width along the top, depth along the right, outside the outline.
-  _dimsForRoom(shape, model) {
+  _dimsForRoom(shape, model, taken = []) {
     if (!this._hasScale()) return "";
     const [x0, y0, x1, y1] = bbox(shape);
     const [l, t, rt, b] = this._roomInsets(shape, model);
-    return this._dimChain([[x0 + l, y0], [x1 - rt, y0]], [0, -1]) + this._dimChain([[x1, y0 + t], [x1, y1 - b]], [1, 0]);
+    return this._dimChain([[x0 + l, y0], [x1 - rt, y0]], [0, -1], 14, taken) + this._dimChain([[x1, y0 + t], [x1, y1 - b]], [1, 0], 14, taken);
   }
 
   // Which side of wall a-b faces into the room, as 1 or -1 along normal().
