@@ -722,7 +722,10 @@ class ThermalZonesPanel extends HTMLElement {
       const onWall = KINDS[this._selected?.type]?.wall;
       const pts = onWall ? obj?.line : obj?.shape;
       const names = onWall ? ["a", "b"] : pts?.map((_, i) => `v${i}`);
-      (pts || []).forEach((q, i) => parts.push(`<circle class="handle" data-handle="${names[i]}" cx="${q[0]}" cy="${q[1]}" r="${this._handleRadius()}" style="stroke-width:${this._screen(1.5)}"/>`));
+      // The pointer over a grip says what dragging it does: stretch along the
+      // wall for a wall object, move the corner for a room.
+      const along = onWall && pts ? (Math.abs(pts[1][0] - pts[0][0]) >= Math.abs(pts[1][1] - pts[0][1]) ? "ew-resize" : "ns-resize") : "crosshair";
+      (pts || []).forEach((q, i) => parts.push(`<circle class="handle" data-handle="${names[i]}" cx="${q[0]}" cy="${q[1]}" r="${this._handleRadius()}" style="stroke-width:${this._screen(1.5)};cursor:${along}"/>`));
     }
     if (this._tool === "measure" && this._measureLine) {
       const [a, b] = this._measureLine;
@@ -758,7 +761,7 @@ class ThermalZonesPanel extends HTMLElement {
     const climate = this._roomClimate(room.area_id);
     const affected = !!st.affected[room.area_id];
     const name = this._areaName(room.area_id);
-    const font = this._screen(11);
+    const font = this._screen(12.5);
     const w = font * 11, h = font * 4.2;
     const temp = climate.current !== null ? `${climate.estimated ? "≈ " : ""}${this._num(climate.current)}°` : "";
     // Name and temperature only: the hatching already says "cold coming in",
@@ -1114,18 +1117,20 @@ class ThermalZonesPanel extends HTMLElement {
   // to each point, a slash marks each point, and every gap is written along
   // the line. A number that does not fit between its marks moves one row out.
   _dimChain(points, n, offsetPx = 14) {
-    const f = this._screen(10), off = this._screen(offsetPx);
+    // The chain starts clear of the grips, which sit on the measured points.
+    const clear = this._handleRadius() + this._screen(2);
+    const f = this._screen(11), off = clear + this._screen(offsetPx - 7);
     const lift = (q, k) => [q[0] + n[0] * k, q[1] + n[1] * k];
     const at = (q) => lift(q, off);
-    const sw = this._screen(1.25);
+    const sw = this._screen(1);
     let out = "";
     for (const q of points) {
-      const [x1, y1] = lift(q, this._screen(3)), [x2, y2] = lift(q, off + this._screen(4));
+      const [x1, y1] = lift(q, clear), [x2, y2] = lift(q, off + this._screen(3));
       out += `<line class="dimline" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" style="stroke-width:${sw}"/>`;
       // Architect's slash: 45° across the dimension line.
-      const t = this._screen(4), d = [-n[1], n[0]];
+      const t = this._screen(3), d = [-n[1], n[0]];
       const c = at(q), s1 = [c[0] + (d[0] + n[0]) * t / 2, c[1] + (d[1] + n[1]) * t / 2], s2 = [c[0] - (d[0] + n[0]) * t / 2, c[1] - (d[1] + n[1]) * t / 2];
-      out += `<line class="dimline" x1="${s1[0]}" y1="${s1[1]}" x2="${s2[0]}" y2="${s2[1]}" style="stroke-width:${sw * 1.8}"/>`;
+      out += `<line class="dimline" x1="${s1[0]}" y1="${s1[1]}" x2="${s2[0]}" y2="${s2[1]}" style="stroke-width:${sw * 1.5}"/>`;
     }
     const [a, b] = [at(points[0]), at(points[points.length - 1])];
     out += `<line class="dimline" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" style="stroke-width:${sw}"/>`;
@@ -1996,7 +2001,8 @@ g.import .selected { stroke: var(--primary-color) !important; stroke-width: 3px;
 /* No scale yet: the scale tool carries a dot until one is measured. */
 button.tool.unset { position: relative; }
 button.tool.unset::after { content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--tz-warn); }
-.handle { fill: var(--card-background-color, #fff); stroke: var(--tz-select); cursor: grab; }
+.handle { fill: var(--card-background-color, #fff); stroke: var(--tz-select); }
+.handle:hover { fill: var(--tz-select); }
 svg.editing .sym.selected, svg.editing .room.selected { cursor: move; }
 .dim { fill: var(--primary-text-color); stroke: var(--card-background-color, #fff); paint-order: stroke; dominant-baseline: middle; pointer-events: none; font-weight: 500; }
 svg.dimming .label-fo { opacity: .15; }
