@@ -14,3 +14,6 @@ reference/
 # Everything a test run produces lands here.
 .artefakte/
 .ruff_cache/
+
+# Guidance for Claude Code stays local, it is not part of the package.
+CLAUDE.md
