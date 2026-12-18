@@ -16,7 +16,7 @@
       "name": "Better Home Heating"
     },
     "room": {
-      "name": "{area} thermal zone"
+      "name": "{area} Better Home Heating"
     }
   },
   "entity": {

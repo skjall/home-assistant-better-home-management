@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import BetterHomeHeatingConfigEntry
-from .coordinator import ThermalZonesCoordinator
+from .coordinator import BetterHomeHeatingCoordinator
 from .entity import BetterHomeHeatingEntity
 from .zones import ProblemKind
 
@@ -37,7 +37,7 @@ class ColdRoomSensor(BetterHomeHeatingEntity, BinarySensorEntity):
 
     _attr_device_class = BinarySensorDeviceClass.COLD
 
-    def __init__(self, coordinator: ThermalZonesCoordinator, area_id: str) -> None:
+    def __init__(self, coordinator: BetterHomeHeatingCoordinator, area_id: str) -> None:
         """Bind the sensor to its room."""
         super().__init__(coordinator, area_id, translation_key="cold")
 

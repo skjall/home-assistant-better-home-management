@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import BetterHomeHeatingConfigEntry
-from .coordinator import ThermalZonesCoordinator
+from .coordinator import BetterHomeHeatingCoordinator
 from .entity import BetterHomeHeatingEntity
 
 # Every write goes through the coordinator's store; one at a time is enough.
@@ -28,7 +28,7 @@ async def async_setup_entry(
 class ActiveSwitch(BetterHomeHeatingEntity, SwitchEntity):
     """Off: no room counts as affected, whatever is open."""
 
-    def __init__(self, coordinator: ThermalZonesCoordinator) -> None:
+    def __init__(self, coordinator: BetterHomeHeatingCoordinator) -> None:
         """Bind the switch to the house."""
         super().__init__(coordinator, None, translation_key="active")
 

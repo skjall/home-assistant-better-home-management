@@ -14,12 +14,12 @@ from homeassistant.helpers.typing import ConfigType
 
 from . import panel, websocket
 from .const import DOMAIN
-from .coordinator import ThermalZonesCoordinator
+from .coordinator import BetterHomeHeatingCoordinator
 from .entity import room_identifier
 
 # The typed alias is what the runtime-data rule asks for: the entry carries the
 # coordinator, and every module that touches entry.runtime_data knows its type.
-type BetterHomeHeatingConfigEntry = ConfigEntry[ThermalZonesCoordinator]
+type BetterHomeHeatingConfigEntry = ConfigEntry[BetterHomeHeatingCoordinator]
 
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SWITCH]
 
@@ -37,7 +37,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry
 ) -> bool:
     """Load the house, start watching it, and show the panel."""
-    coordinator = ThermalZonesCoordinator(hass, entry)
+    coordinator = BetterHomeHeatingCoordinator(hass, entry)
     try:
         await coordinator.async_load()
     except probatio.Invalid as err:

@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
-class ThermalZonesCoordinator(DataUpdateCoordinator[Result]):
+class BetterHomeHeatingCoordinator(DataUpdateCoordinator[Result]):
     """Owns the house and the current result.
 
     Nothing is polled. The result changes when a contact changes, when an

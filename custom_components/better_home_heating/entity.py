@@ -7,7 +7,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import ThermalZonesCoordinator
+from .coordinator import BetterHomeHeatingCoordinator
 
 
 def room_identifier(entry_id: str, area_id: str) -> str:
@@ -15,7 +15,7 @@ def room_identifier(entry_id: str, area_id: str) -> str:
     return f"{entry_id}_{area_id}"
 
 
-class BetterHomeHeatingEntity(CoordinatorEntity[ThermalZonesCoordinator]):
+class BetterHomeHeatingEntity(CoordinatorEntity[BetterHomeHeatingCoordinator]):
     """Base entity.
 
     A room's entities hang off a device of their own that sits in that room's
@@ -29,7 +29,7 @@ class BetterHomeHeatingEntity(CoordinatorEntity[ThermalZonesCoordinator]):
 
     def __init__(
         self,
-        coordinator: ThermalZonesCoordinator,
+        coordinator: BetterHomeHeatingCoordinator,
         area_id: str | None,
         *,
         translation_key: str,

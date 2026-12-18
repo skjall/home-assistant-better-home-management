@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
-from .coordinator import ThermalZonesCoordinator
+from .coordinator import BetterHomeHeatingCoordinator
 from .model import house_to_dict
 from .svg import clean_or_raise
 from .zones import Result
@@ -26,7 +26,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set_enabled)
 
 
-def _coordinator(hass: HomeAssistant) -> ThermalZonesCoordinator | None:
+def _coordinator(hass: HomeAssistant) -> BetterHomeHeatingCoordinator | None:
     entries = hass.config_entries.async_loaded_entries(DOMAIN)
     return entries[0].runtime_data if entries else None
 

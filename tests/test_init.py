@@ -264,7 +264,7 @@ async def test_a_room_device_is_named_after_its_area(
             None,
         )
 
-    assert name() == "Kitchen thermal zone"
+    assert name() == "Kitchen Better Home Heating"
     ar.async_get(hass).async_update("kitchen", name="Cooking")
     await hass.async_block_till_done()
-    assert name() == "Cooking thermal zone"
+    assert name() == "Cooking Better Home Heating"
