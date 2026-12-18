@@ -59,6 +59,7 @@ def child(**changes: object) -> Person:
         has_bed_sensor=False,
         sick=False,
         far_away=False,
+        private_rooms_all_day=True,
     )
     return replace(base, **changes)  # type: ignore[arg-type]
 
@@ -79,7 +80,6 @@ def room(kind: RoomKind = RoomKind.LIVING, **changes: object) -> Room:
     base = Room(
         kind=kind,
         occupants=(),
-        used_during_day=False,
         temperatures=TEMPS,
         temperature=21.0,
         humidity=None,
@@ -253,11 +253,11 @@ def test_the_room_warms_before_a_tracked_person_comes_back_from_the_plan() -> No
     assert decide(cold, people, at(16, 30)).reason is Reason.OCCUPANT_ACTIVE
 
 
-# --- a room used during the day -----------------------------------------
+# --- someone who uses private rooms all day ------------------------------
 
 
 def kids_room(**changes: object) -> Room:
-    return room(RoomKind.PRIVATE, occupants=("child",), used_during_day=True, **changes)
+    return room(RoomKind.PRIVATE, occupants=("child",), **changes)
 
 
 def test_childs_room_warms_until_school_starts() -> None:
@@ -362,3 +362,9 @@ def test_a_heat_source_pauses_calibration() -> None:
         heat_source_active=True,
     )
     assert (result.value, result.paused_by_heat_source) == (None, True)
+
+
+def test_a_shared_private_room_is_warm_while_the_child_is_home_and_awake() -> None:
+    bath = room(RoomKind.PRIVATE)
+    assert decide(bath, household(), at(15)).reason is Reason.OCCUPANT_ACTIVE
+    assert decide(bath, household(), at(10)).reason is Reason.PRIVATE_EMPTY

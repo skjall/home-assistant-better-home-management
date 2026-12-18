@@ -11,8 +11,8 @@ decides. In bed is what a bed sensor says, and the plan when it says nothing.
 
 Rooms are living rooms (warm whenever someone is home and awake) or private
 rooms (warm around getting up and going to bed, for the people who sleep
-there). A private room can also be used during the day, like a child's room:
-then it is warm whenever one of its people is home and awake.
+there). Some people, like a child, use private rooms all day: for them a
+private room is warm whenever they are home and awake.
 
 The order, first match wins: everyone far away, an open window or cold through
 open doors, boost, comfort override, nobody home, someone sick, then what the
@@ -89,6 +89,8 @@ class Person:
     has_bed_sensor: bool
     sick: bool
     far_away: bool
+    # Uses private rooms whenever home and awake, not only mornings and evenings.
+    private_rooms_all_day: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +111,6 @@ class Room:
 
     kind: RoomKind
     occupants: Sequence[str]
-    used_during_day: bool
     temperatures: Temperatures
     temperature: float | None
     humidity: float | None
@@ -264,7 +265,7 @@ def decide(room: Room, household: Household, now: datetime) -> Decision:
     elif any(
         d.morning(lead)
         or d.coming_back(lead)
-        or (awake_home(d) if room.used_during_day else d.evening(lead))
+        or (awake_home(d) if d.person.private_rooms_all_day else d.evening(lead))
         for d in affected
     ):
         reason, base = Reason.OCCUPANT_ACTIVE, temps.comfort
