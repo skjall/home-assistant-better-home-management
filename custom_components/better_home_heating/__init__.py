@@ -56,8 +56,10 @@ async def async_setup_entry(
     def _area_renamed(event: Event[ar.EventAreaRegistryUpdatedData]) -> None:
         """Rename a room's device with its area, as it was named after it."""
         area_id = event.data["area_id"]
+        if event.data["action"] != "update" or area_id is None:
+            return
         area = ar.async_get(hass).async_get_area(area_id)
-        if event.data["action"] != "update" or area is None:
+        if area is None:
             return
         if area_id not in entry.runtime_data.house.area_ids:
             return
@@ -88,7 +90,9 @@ def _wanted_identifiers(entry: BetterHomeHeatingConfigEntry) -> set[tuple[str, s
     }
 
 
-def _remove_stale_devices(hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry) -> None:
+def _remove_stale_devices(
+    hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry
+) -> None:
     """Remove the device of every room that is no longer on the plan."""
     registry = dr.async_get(hass)
     wanted = _wanted_identifiers(entry)

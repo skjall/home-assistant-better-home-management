@@ -44,7 +44,9 @@ class ThermalZonesCoordinator(DataUpdateCoordinator[Result]):
 
     config_entry: BetterHomeHeatingConfigEntry
 
-    def __init__(self, hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry) -> None:
+    def __init__(
+        self, hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry
+    ) -> None:
         """Prepare the store; nothing is read until async_load."""
         super().__init__(hass, _LOGGER, config_entry=entry, name=entry.title)
         self.store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
