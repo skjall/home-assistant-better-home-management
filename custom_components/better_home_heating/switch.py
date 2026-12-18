@@ -8,9 +8,9 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import ThermalZonesConfigEntry
+from . import BetterHomeHeatingConfigEntry
 from .coordinator import ThermalZonesCoordinator
-from .entity import ThermalZonesEntity
+from .entity import BetterHomeHeatingEntity
 
 # Every write goes through the coordinator's store; one at a time is enough.
 PARALLEL_UPDATES = 1
@@ -18,14 +18,14 @@ PARALLEL_UPDATES = 1
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ThermalZonesConfigEntry,
+    entry: BetterHomeHeatingConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add the switch."""
     async_add_entities([ActiveSwitch(entry.runtime_data)])
 
 
-class ActiveSwitch(ThermalZonesEntity, SwitchEntity):
+class ActiveSwitch(BetterHomeHeatingEntity, SwitchEntity):
     """Off: no room counts as affected, whatever is open."""
 
     def __init__(self, coordinator: ThermalZonesCoordinator) -> None:

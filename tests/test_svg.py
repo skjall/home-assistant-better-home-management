@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.thermal_zones.const import MAX_SVG_BYTES
-from custom_components.thermal_zones.svg import UnsafeSvg, sanitize
+from custom_components.better_home_heating.const import MAX_SVG_BYTES
+from custom_components.better_home_heating.svg import UnsafeSvg, sanitize
 
 NS = (
     'xmlns="http://www.w3.org/2000/svg" '

@@ -2,18 +2,18 @@
   "config": {
     "step": {
       "user": {
-        "title": "Add Thermal Zones",
-        "description": "Draw your floor plan in the Thermal Zones panel afterwards. There is nothing to set up here."
+        "title": "Add Better Home Heating",
+        "description": "Draw your floor plan in the Better Home Heating panel afterwards. There is nothing to set up here."
       }
     },
     "abort": {
-      "already_configured": "Thermal Zones is already set up.",
-      "single_instance_allowed": "Thermal Zones is already set up."
+      "already_configured": "Better Home Heating is already set up.",
+      "single_instance_allowed": "Better Home Heating is already set up."
     }
   },
   "device": {
     "house": {
-      "name": "Thermal zones"
+      "name": "Better Home Heating"
     },
     "room": {
       "name": "{area} thermal zone"

@@ -1,4 +1,4 @@
-"""Thermal Zones: which rooms cool down through open doors."""
+"""Better Home Heating: which rooms cool down through open doors."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .entity import room_identifier
 
 # The typed alias is what the runtime-data rule asks for: the entry carries the
 # coordinator, and every module that touches entry.runtime_data knows its type.
-type ThermalZonesConfigEntry = ConfigEntry[ThermalZonesCoordinator]
+type BetterHomeHeatingConfigEntry = ConfigEntry[ThermalZonesCoordinator]
 
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SWITCH]
 
@@ -34,7 +34,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ThermalZonesConfigEntry
+    hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry
 ) -> bool:
     """Load the house, start watching it, and show the panel."""
     coordinator = ThermalZonesCoordinator(hass, entry)
@@ -81,14 +81,14 @@ async def async_setup_entry(
     return True
 
 
-def _wanted_identifiers(entry: ThermalZonesConfigEntry) -> set[tuple[str, str]]:
+def _wanted_identifiers(entry: BetterHomeHeatingConfigEntry) -> set[tuple[str, str]]:
     rooms = entry.runtime_data.house.area_ids
     return {(DOMAIN, entry.entry_id)} | {
         (DOMAIN, room_identifier(entry.entry_id, area_id)) for area_id in rooms
     }
 
 
-def _remove_stale_devices(hass: HomeAssistant, entry: ThermalZonesConfigEntry) -> None:
+def _remove_stale_devices(hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry) -> None:
     """Remove the device of every room that is no longer on the plan."""
     registry = dr.async_get(hass)
     wanted = _wanted_identifiers(entry)
@@ -100,14 +100,14 @@ def _remove_stale_devices(hass: HomeAssistant, entry: ThermalZonesConfigEntry) -
 
 
 async def async_remove_config_entry_device(
-    hass: HomeAssistant, entry: ThermalZonesConfigEntry, device: dr.DeviceEntry
+    hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry, device: dr.DeviceEntry
 ) -> bool:
     """Let the user delete a room's device only once it is off the plan."""
     return not device.identifiers & _wanted_identifiers(entry)
 
 
 async def async_unload_entry(
-    hass: HomeAssistant, entry: ThermalZonesConfigEntry
+    hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry
 ) -> bool:
     """Unload the platforms; everything else was registered with on_unload."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

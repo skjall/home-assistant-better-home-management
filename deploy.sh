@@ -17,11 +17,11 @@ fi
 : "${SERVER:?SERVER not set in .env}"
 : "${HA_CONFIG:?HA_CONFIG not set in .env}"
 
-echo "Mirroring thermal_zones to $SERVER:$HA_CONFIG/custom_components/ ..."
-ssh "$SERVER" "mkdir -p $HA_CONFIG/custom_components/thermal_zones"
+echo "Mirroring better_home_heating to $SERVER:$HA_CONFIG/custom_components/ ..."
+ssh "$SERVER" "mkdir -p $HA_CONFIG/custom_components/better_home_heating"
 rsync -a --delete \
   --exclude '__pycache__' --exclude '*.pyc' \
-  "$SCRIPT_DIR/custom_components/thermal_zones/" \
-  "$SERVER:$HA_CONFIG/custom_components/thermal_zones/"
+  "$SCRIPT_DIR/custom_components/better_home_heating/" \
+  "$SERVER:$HA_CONFIG/custom_components/better_home_heating/"
 
 echo "Done. Restart Home Assistant to load the new version."

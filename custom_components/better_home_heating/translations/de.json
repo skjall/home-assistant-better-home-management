@@ -2,18 +2,18 @@
   "config": {
     "step": {
       "user": {
-        "title": "Thermische Zonen hinzufügen",
-        "description": "Den Grundriss zeichnest du danach im Panel „Thermische Zonen“. Hier gibt es nichts einzustellen."
+        "title": "Better Home Heating hinzufügen",
+        "description": "Den Grundriss zeichnest du danach im Panel „Better Home Heating“. Hier gibt es nichts einzustellen."
       }
     },
     "abort": {
-      "already_configured": "Thermische Zonen ist bereits eingerichtet.",
-      "single_instance_allowed": "Thermische Zonen ist bereits eingerichtet."
+      "already_configured": "Better Home Heating ist bereits eingerichtet.",
+      "single_instance_allowed": "Better Home Heating ist bereits eingerichtet."
     }
   },
   "device": {
     "house": {
-      "name": "Thermische Zonen"
+      "name": "Better Home Heating"
     },
     "room": {
       "name": "{area} Thermische Zone"

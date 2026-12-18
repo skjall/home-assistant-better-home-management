@@ -29,7 +29,7 @@ from .svg import clean_or_raise
 from .zones import Contact, ContactState, Reading, Result, Thermostat, calculate
 
 if TYPE_CHECKING:
-    from . import ThermalZonesConfigEntry
+    from . import BetterHomeHeatingConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,9 +42,9 @@ class ThermalZonesCoordinator(DataUpdateCoordinator[Result]):
     those recalculates at once and pushes to every listener.
     """
 
-    config_entry: ThermalZonesConfigEntry
+    config_entry: BetterHomeHeatingConfigEntry
 
-    def __init__(self, hass: HomeAssistant, entry: ThermalZonesConfigEntry) -> None:
+    def __init__(self, hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry) -> None:
         """Prepare the store; nothing is read until async_load."""
         super().__init__(hass, _LOGGER, config_entry=entry, name=entry.title)
         self.store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)

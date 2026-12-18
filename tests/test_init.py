@@ -16,8 +16,8 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.thermal_zones.const import DOMAIN, PANEL_URL, STORAGE_KEY
-from custom_components.thermal_zones.diagnostics import (
+from custom_components.better_home_heating.const import DOMAIN, PANEL_URL, STORAGE_KEY
+from custom_components.better_home_heating.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 
@@ -157,7 +157,7 @@ async def test_a_room_taken_off_the_plan_takes_its_device(
 ) -> None:
     from homeassistant.helpers import device_registry as dr
 
-    from custom_components.thermal_zones import async_remove_config_entry_device
+    from custom_components.better_home_heating import async_remove_config_entry_device
 
     registry = dr.async_get(hass)
     bedroom_id = (DOMAIN, f"{setup_entry.entry_id}_bedroom")

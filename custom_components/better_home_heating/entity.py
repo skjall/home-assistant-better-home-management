@@ -15,7 +15,7 @@ def room_identifier(entry_id: str, area_id: str) -> str:
     return f"{entry_id}_{area_id}"
 
 
-class ThermalZonesEntity(CoordinatorEntity[ThermalZonesCoordinator]):
+class BetterHomeHeatingEntity(CoordinatorEntity[ThermalZonesCoordinator]):
     """Base entity.
 
     A room's entities hang off a device of their own that sits in that room's

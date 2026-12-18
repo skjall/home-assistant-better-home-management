@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from custom_components.thermal_zones.model import house_from_dict
-from custom_components.thermal_zones.zones import (
+from custom_components.better_home_heating.model import house_from_dict
+from custom_components.better_home_heating.zones import (
     Contact,
     ContactState,
     ProblemKind,

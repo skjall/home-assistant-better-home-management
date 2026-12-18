@@ -11,7 +11,7 @@ python3 -m venv .venv && .venv/bin/pip install pre-commit
 
 From then on every commit runs ruff, `mypy --strict`, the full test suite and
 the gates under `scripts/_ha_standards/`: the quality tier that
-`custom_components/thermal_zones/quality_scale.yaml` claims has to survive its
+`custom_components/better_home_heating/quality_scale.yaml` claims has to survive its
 check, and the coverage floors that tier requires have to hold.
 
 Those gates are written by `ha-integration-standards` and are not maintained
@@ -38,7 +38,7 @@ produces lands in `.artefakte/`.
 
 ## Changing the device protocol
 
-`lib/thermal_zones_protocol/` is the only place that knows the wire format, and
+`lib/better_home_heating_protocol/` is the only place that knows the wire format, and
 [docs/protocol.md](docs/protocol.md) is the record of how each byte offset was
 established. If you change one, change the other, and say what you verified it
 against — a real device, or the vendor app.

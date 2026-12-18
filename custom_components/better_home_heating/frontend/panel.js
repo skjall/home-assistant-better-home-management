@@ -1,4 +1,4 @@
-// Thermal Zones panel: the floor plan, live, and the editor for it.
+// Better Home Heating panel: the floor plan, live, and the editor for it.
 //
 // Plain web component, no build step: Home Assistant loads this file as a
 // module, and nothing between the repository and the browser can drift.
@@ -339,7 +339,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 // --- the element ------------------------------------------------------------
 
-class ThermalZonesPanel extends HTMLElement {
+class BetterHomeHeatingPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
@@ -385,7 +385,7 @@ class ThermalZonesPanel extends HTMLElement {
 
   async _init() {
     const lang = (this._hass.locale?.language || this._hass.language || "en").split("-")[0];
-    const base = this._panel?.config?.static || "/thermal_zones_static";
+    const base = this._panel?.config?.static || "/better_home_heating_static";
     const version = this._panel?.config?.version || "";
     for (const candidate of [lang, "en"]) {
       try {
@@ -395,7 +395,7 @@ class ThermalZonesPanel extends HTMLElement {
     }
     this._build();
     try {
-      this._house = await this._hass.callWS({ type: "thermal_zones/get" });
+      this._house = await this._hass.callWS({ type: "better_home_heating/get" });
     } catch (err) {
       this._fatal = err.message || String(err);
     }
@@ -406,7 +406,7 @@ class ThermalZonesPanel extends HTMLElement {
   _subscribe() {
     this._unsubscribe = this._hass.connection.subscribeMessage(
       (result) => { this._result = result; this._render(); },
-      { type: "thermal_zones/subscribe" },
+      { type: "better_home_heating/subscribe" },
     );
     this._unsubscribe.catch((err) => { this._fatal = err.message || String(err); this._render(); });
   }
@@ -2151,7 +2151,7 @@ class ThermalZonesPanel extends HTMLElement {
     if (!file) return;
     const text = await file.text();
     try {
-      const { svg } = await this._hass.callWS({ type: "thermal_zones/clean_svg", svg: text });
+      const { svg } = await this._hass.callWS({ type: "better_home_heating/clean_svg", svg: text });
       const root = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
       const vb = (root.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
       const width = vb.length === 4 && vb[2] > 0 ? vb[2] : parseFloat(root.getAttribute("width")) || 1000;
@@ -2195,7 +2195,7 @@ class ThermalZonesPanel extends HTMLElement {
       return;
     }
     try {
-      this._house = await this._hass.callWS({ type: "thermal_zones/save", house: draft });
+      this._house = await this._hass.callWS({ type: "better_home_heating/save", house: draft });
       if (stay) {
         this._draft = clone(this._house);
       } else {
@@ -2327,7 +2327,7 @@ class ThermalZonesPanel extends HTMLElement {
         break;
       case "toggle-enabled": {
         // The result says what is in force; the subscription brings the change.
-        this._hass.callWS({ type: "thermal_zones/set_enabled", enabled: !this._result?.enabled })
+        this._hass.callWS({ type: "better_home_heating/set_enabled", enabled: !this._result?.enabled })
           .catch((err) => this._toast(this.tr("save_failed", { reason: this._reason(err) })));
         break;
       }
@@ -2600,4 +2600,4 @@ input[type="number"] { width: 100px; }
 .inline { display: flex; align-items: center; gap: 8px; color: var(--primary-text-color); }
 `;
 
-customElements.define("thermal-zones-panel", ThermalZonesPanel);
+customElements.define("better-home-heating-panel", BetterHomeHeatingPanel);

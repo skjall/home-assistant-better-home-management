@@ -1,1 +1,1 @@
-"""Tests for Thermal Zones."""
+"""Tests for Better Home Heating."""

@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.thermal_zones.const import DOMAIN, STORAGE_KEY
+from custom_components.better_home_heating.const import DOMAIN, STORAGE_KEY
 
 WINDOW = "binary_sensor.kitchen_window"
 FRONT_DOOR = "binary_sensor.front_door"
@@ -118,7 +118,7 @@ def contacts(hass: HomeAssistant) -> None:
 def mock_config_entry() -> MockConfigEntry:
     """The single entry."""
     return MockConfigEntry(
-        domain=DOMAIN, title="Thermal Zones", unique_id=DOMAIN, data={}
+        domain=DOMAIN, title="Better Home Heating", unique_id=DOMAIN, data={}
     )
 
 

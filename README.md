@@ -1,7 +1,7 @@
-# Thermal Zones
+# Better Home Heating
 
 Which rooms cool down when a window is open - and through which doors the cold
-gets there. Draw your floor plan in the Thermal Zones panel (or load an
+gets there. Draw your floor plan in the Better Home Heating panel (or load an
 existing SVG), mark the doors and windows, and every room gets a binary sensor
 that your heating can react to.
 
@@ -39,15 +39,15 @@ Animations stop when the system asks for reduced motion.
 ## Installation
 
 Through [HACS](https://hacs.xyz): add this repository as a custom repository
-of type *Integration*, install **Thermal Zones**, and restart Home Assistant.
+of type *Integration*, install **Better Home Heating**, and restart Home Assistant.
 
-Manually: copy `custom_components/thermal_zones/` into your configuration
+Manually: copy `custom_components/better_home_heating/` into your configuration
 directory and restart.
 
 ## Setup
 
-Settings → Devices & services → Add integration → **Thermal Zones**. There is
-nothing to fill in. Then open **Thermal Zones** in the sidebar and press the
+Settings → Devices & services → Add integration → **Better Home Heating**. There is
+nothing to fill in. Then open **Better Home Heating** in the sidebar and press the
 pencil (administrators only).
 
 ## Configuration
@@ -84,7 +84,7 @@ Keep a room's heating down while cold comes in, in a template condition:
 ```yaml
 condition: template
 value_template: >
-  {{ integration_entities('thermal_zones')
+  {{ integration_entities('better_home_heating')
      | select('in', area_entities('bathroom'))
      | select('match', 'binary_sensor\.')
      | select('is_state', 'on') | list | count > 0 }}
@@ -109,7 +109,7 @@ value_template: >
 
 ## Removal
 
-Settings → Devices & services → **Thermal Zones** → delete the entry. The panel
+Settings → Devices & services → **Better Home Heating** → delete the entry. The panel
 disappears with it; the stored floor plan is removed by Home Assistant.
 
 ## Development

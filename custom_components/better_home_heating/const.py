@@ -2,15 +2,15 @@
 
 from typing import Final
 
-DOMAIN: Final = "thermal_zones"
+DOMAIN: Final = "better_home_heating"
 
 STORAGE_KEY: Final = DOMAIN
 STORAGE_VERSION: Final = 1
 
-PANEL_URL: Final = "thermal-zones"
-PANEL_ELEMENT: Final = "thermal-zones-panel"
+PANEL_URL: Final = "better-home-heating"
+PANEL_ELEMENT: Final = "better-home-heating-panel"
 PANEL_ICON: Final = "mdi:home-thermometer-outline"
-STATIC_URL: Final = "/thermal_zones_static"
+STATIC_URL: Final = "/better_home_heating_static"
 
 # The largest floor plan the panel may store. A drawn plan is a few kilobytes;
 # an exported architect's SVG can be large, but beyond this it almost always

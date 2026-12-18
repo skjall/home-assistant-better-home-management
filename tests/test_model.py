@@ -5,7 +5,7 @@ from __future__ import annotations
 import probatio
 import pytest
 
-from custom_components.thermal_zones.model import house_from_dict, house_to_dict
+from custom_components.better_home_heating.model import house_from_dict, house_to_dict
 
 from .conftest import house_dict
 

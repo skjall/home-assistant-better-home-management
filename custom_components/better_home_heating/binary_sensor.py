@@ -11,9 +11,9 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import ThermalZonesConfigEntry
+from . import BetterHomeHeatingConfigEntry
 from .coordinator import ThermalZonesCoordinator
-from .entity import ThermalZonesEntity
+from .entity import BetterHomeHeatingEntity
 from .zones import ProblemKind
 
 # The result is calculated once by the coordinator; the entities only read it.
@@ -22,7 +22,7 @@ PARALLEL_UPDATES = 0
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ThermalZonesConfigEntry,
+    entry: BetterHomeHeatingConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add a sensor for every room on the plan."""
@@ -32,7 +32,7 @@ async def async_setup_entry(
     )
 
 
-class ColdRoomSensor(ThermalZonesEntity, BinarySensorEntity):
+class ColdRoomSensor(BetterHomeHeatingEntity, BinarySensorEntity):
     """On while cold from an open opening reaches the room."""
 
     _attr_device_class = BinarySensorDeviceClass.COLD

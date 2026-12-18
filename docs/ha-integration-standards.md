@@ -23,7 +23,7 @@ German.
 
 ## The quality tier is held, not claimed
 
-`custom_components/thermal_zones/quality_scale.yaml` is a promise. The
+`custom_components/better_home_heating/quality_scale.yaml` is a promise. The
 `quality-scale` gate checks the part of it a machine can check and fails the
 commit when the code has drifted below the claim. Rules that need a human are
 listed in the package's `NOT_CHECKABLE`, so the gap between *checked* and
@@ -463,7 +463,7 @@ and `.github/workflows/quality.yml`.
 
 ## Deploying to a real installation
 
-`./deploy.sh` mirrors `custom_components/thermal_zones/` onto the Home Assistant
+`./deploy.sh` mirrors `custom_components/better_home_heating/` onto the Home Assistant
 host over SSH, using `SERVER` and `HA_CONFIG` from `.env` (template:
 `.env.example`). It is a development shortcut — users install through HACS.
 Home Assistant has to be restarted afterwards; do that only when asked.

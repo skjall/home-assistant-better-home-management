@@ -12,7 +12,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
-from . import ThermalZonesConfigEntry
+from . import BetterHomeHeatingConfigEntry
 from .model import house_to_dict
 from .websocket import result_to_dict
 
@@ -62,7 +62,7 @@ def _anonymise(value: Any, alias: _Pseudonyms) -> Any:
 
 
 async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: ThermalZonesConfigEntry
+    hass: HomeAssistant, entry: BetterHomeHeatingConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for the entry."""
     coordinator = entry.runtime_data

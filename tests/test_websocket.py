@@ -9,7 +9,7 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
-from custom_components.thermal_zones.const import DOMAIN, STORAGE_KEY
+from custom_components.better_home_heating.const import DOMAIN, STORAGE_KEY
 
 from .conftest import WINDOW, house_dict
 
