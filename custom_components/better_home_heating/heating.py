@@ -33,7 +33,11 @@ from enum import StrEnum
 MORNING_AT_MOST = timedelta(hours=2)
 # The evening starts this much before going to bed, on top of the lead time.
 EVENING_EXTRA = timedelta(minutes=30)
-# Lead time assumed when the room's temperature is unknown, in degrees.
+# How far a room cools while nobody uses it, in degrees. Warming it back takes
+# this times the minutes per degree: the lead time. It is fixed on purpose. A
+# lead taken from the room's own temperature shrinks as the room warms, moves
+# the start of the window past the present, and drops the room back to eco
+# until it has cooled again.
 TYPICAL_RISE = 3.0
 
 
@@ -153,13 +157,9 @@ def dew_point(temperature: float, humidity: float) -> float | None:
     return round((237.7 * alpha) / (17.27 - alpha), 1)
 
 
-def lead_time(room: Room, household: Household) -> timedelta:
-    """How long the room takes from where it is to comfort."""
-    if room.temperature is None:
-        rise = TYPICAL_RISE
-    else:
-        rise = max(0.0, room.temperatures.comfort - room.temperature)
-    return timedelta(minutes=int(rise * household.minutes_per_degree))
+def lead_time(household: Household) -> timedelta:
+    """How long a room takes to warm back from eco to comfort."""
+    return timedelta(minutes=int(TYPICAL_RISE * household.minutes_per_degree))
 
 
 class _Day:
@@ -225,7 +225,7 @@ class _Day:
 def decide(room: Room, household: Household, now: datetime) -> Decision:
     """Decide the temperature for one room at one moment."""
     temps = room.temperatures
-    lead = lead_time(room, household)
+    lead = lead_time(household)
     days = {p.person_id: _Day(p, household, now) for p in household.people}
     occupants = [days[o] for o in room.occupants if o in days]
     affected = occupants or list(days.values())

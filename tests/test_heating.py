@@ -368,3 +368,9 @@ def test_a_shared_private_room_is_warm_while_the_child_is_home_and_awake() -> No
     bath = room(RoomKind.PRIVATE)
     assert decide(bath, household(), at(15)).reason is Reason.OCCUPANT_ACTIVE
     assert decide(bath, household(), at(10)).reason is Reason.PRIVATE_EMPTY
+
+
+def test_a_warm_room_keeps_its_evening() -> None:
+    """The lead does not shrink as the room warms, or the window would flicker."""
+    warm = bedroom(temperature=21.9)
+    assert decide(warm, household(), at(22, 10)).reason is Reason.OCCUPANT_ACTIVE
