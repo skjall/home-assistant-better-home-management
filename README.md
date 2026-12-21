@@ -33,7 +33,8 @@ that lets cold in is the one strongly coloured element, thick and with an
 icon. Rooms the cold reaches are tinted *and* hatched, so the state never
 depends on colour alone. Arrows across the doors show the way the cold takes;
 tap a room and everything not on its way fades. A contact that cannot report
-is dashed, a missing one is marked with a warning sign at the spot.
+is dashed, a missing one is marked with a warning sign at the spot. A door
+or window without a contact is dotted.
 Animations stop when the system asks for reduced motion.
 
 ## Installation
@@ -58,8 +59,9 @@ Everything is configured in the panel:
 |---|---|
 | Room (rectangle / polygon) | Draws a room and binds it to a Home Assistant area. Corners snap to the grid and to the corners of other rooms, so shared walls line up. |
 | Load SVG floor plan | Uses an existing drawing instead. Its shapes become the rooms: tap one and pick the area. The file is cleaned first - scripts, links and embedded documents are removed. |
-| Interior door | Drawn on a shared wall; the two rooms are filled in from the plan. Pick its contact, or leave it as a *passage without contact*, which always counts as open. |
-| Window / exterior door | Drawn on an outer wall. Pick its contact. *Counts after* delays it - useful for a front door someone only walks through. |
+| Interior door | Drawn on a shared wall; the two rooms are filled in from the plan. Pick its contact. A door without a contact counts as closed: the cold never passes it. |
+| Window / exterior door | Drawn on an outer wall. Pick its contact; without one it never lets cold in. *Counts after* delays it - useful for a front door someone only walks through. |
+| Add floor | Adds another floor with its own plan, drawn or loaded as SVG. With more than one floor, a selector next to the title switches between them, and each floor can be bound to a Home Assistant floor - it then carries that floor's name, and its areas are the ones offered for its rooms. Doors take areas of every floor, so a stair door can join two floors. A house with one floor shows no selector. |
 
 Undo and redo work with the buttons and Ctrl+Z / Ctrl+Shift+Z. Nothing is
 stored until you press Save.
@@ -92,15 +94,21 @@ value_template: >
 
 ## Notes and limitations
 
-- One floor per plan. Several floors are drawn side by side on one plan.
+- An area is placed on one floor only. A door counts the same whichever
+  floors its two rooms are on: a stair door carries the cold only while its
+  contact reports open.
 - The plan does not zoom or pan yet; it scales to the window.
+- Only a contact that reports open counts as open. A door or window whose
+  state is not known - no contact, or a contact that is unknown or
+  unavailable - counts as closed, so the cold never passes it. A doorway
+  without a door therefore needs a contact to carry the cold.
 - The integration decides *which rooms are affected*. What the heating does
   about it is up to your automations.
 
 ## Troubleshooting
 
-- **A door or window is dashed:** its contact is unavailable; it counts as
-  closed until it reports again.
+- **A door or window is dashed:** its contact is unavailable or unknown; it
+  counts as closed until it reports again.
 - **A warning sign on the plan, and a number next to it in the header:** a
   contact or area no longer exists (renamed or deleted). Tap the number to go
   through them, then pick the new one in the editor.

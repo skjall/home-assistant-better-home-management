@@ -1,5 +1,9 @@
 """The house as the user drew it: rooms, the doors between them, the openings.
 
+A house has one or more floors, each with its own plan. The rule does not
+care which floor a room is on: areas are unique across the house, so the
+floors only sort the drawing.
+
 One structure carries both the topology the calculation needs and the
 geometry the panel draws, so the two cannot disagree: a door is a segment on
 the plan *and* the connection between two areas.
@@ -67,7 +71,7 @@ DOOR_SCHEMA = probatio.Schema(
     {
         probatio.Required("id"): _ID,
         probatio.Required("areas"): probatio.All([_ID], probatio.Length(min=2, max=2)),
-        # None is a passage without a contact: it is always open.
+        # A door without a contact is drawn, but counts as closed.
         probatio.Optional("entity_id", default=None): probatio.Any(None, _ID),
         probatio.Optional("line", default=None): _SEGMENT,
         # The hinge is at the first point of the line; the leaf swings to the
@@ -128,9 +132,15 @@ PLAN_SCHEMA = probatio.Schema(
     }
 )
 
-HOUSE_SCHEMA = probatio.Schema(
+# The floor every house starts with, and the one a single-plan store becomes.
+FIRST_FLOOR_ID: Final = "floor_1"
+
+FLOOR_SCHEMA = probatio.Schema(
     {
-        probatio.Optional("enabled", default=True): bool,
+        probatio.Required("id"): _ID,
+        # The Home Assistant floor this plan shows, if any: the panel then
+        # offers that floor's areas for its rooms, and shows its name.
+        probatio.Optional("floor_id", default=None): probatio.Any(None, _ID),
         probatio.Optional("plan", default={}): PLAN_SCHEMA,
         probatio.Optional("rooms", default=[]): [ROOM_SCHEMA],
         probatio.Optional("doors", default=[]): [DOOR_SCHEMA],
@@ -138,6 +148,29 @@ HOUSE_SCHEMA = probatio.Schema(
         probatio.Optional("radiators", default=[]): [RADIATOR_SCHEMA],
     }
 )
+
+HOUSE_SCHEMA = probatio.Schema(
+    {
+        probatio.Optional("enabled", default=True): bool,
+        probatio.Optional("floors", default=[{"id": FIRST_FLOOR_ID}]): probatio.All(
+            [FLOOR_SCHEMA], probatio.Length(min=1)
+        ),
+    }
+)
+
+# What a floor carries besides its id and binding: in a version 1 store
+# these sat directly on the house.
+_FLOOR_CONTENT: Final = ("plan", "rooms", "doors", "openings", "radiators")
+
+
+def migrate_v1(data: dict[str, Any]) -> dict[str, Any]:
+    """Turn a version 1 store (one plan per house) into one with floors.
+
+    The plan and everything on it become the first floor; nothing is dropped.
+    """
+    floor = {"id": FIRST_FLOOR_ID} | {k: data[k] for k in _FLOOR_CONTENT if k in data}
+    rest = {k: v for k, v in data.items() if k not in _FLOOR_CONTENT}
+    return {**rest, "floors": [floor]}
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,15 +232,44 @@ class Plan:
 
 
 @dataclass(frozen=True, slots=True)
-class House:
-    """Everything the user configured."""
+class Floor:
+    """One plan of the house, optionally bound to a Home Assistant floor."""
 
-    enabled: bool = True
+    id: str
+    floor_id: str | None = None
     plan: Plan = field(default_factory=Plan)
     rooms: tuple[Room, ...] = ()
     doors: tuple[Door, ...] = ()
     openings: tuple[Opening, ...] = ()
     radiators: tuple[Radiator, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class House:
+    """Everything the user configured."""
+
+    enabled: bool = True
+    floors: tuple[Floor, ...] = (Floor(FIRST_FLOOR_ID),)
+
+    @property
+    def rooms(self) -> tuple[Room, ...]:
+        """Every room, on whichever floor it is drawn."""
+        return tuple(room for floor in self.floors for room in floor.rooms)
+
+    @property
+    def doors(self) -> tuple[Door, ...]:
+        """Every door of the house."""
+        return tuple(door for floor in self.floors for door in floor.doors)
+
+    @property
+    def openings(self) -> tuple[Opening, ...]:
+        """Every window and exterior door of the house."""
+        return tuple(o for floor in self.floors for o in floor.openings)
+
+    @property
+    def radiators(self) -> tuple[Radiator, ...]:
+        """Every radiator of the house."""
+        return tuple(h for floor in self.floors for h in floor.radiators)
 
     @property
     def area_ids(self) -> list[str]:
@@ -244,6 +306,17 @@ def house_from_dict(raw: dict[str, Any]) -> House:
     Raises probatio.Invalid for anything that does not fit the schema.
     """
     data = HOUSE_SCHEMA(raw)
+    floors = tuple(_floor_from_dict(floor) for floor in data["floors"])
+    floor_ids = [floor.id for floor in floors]
+    if len(set(floor_ids)) != len(floor_ids):
+        raise probatio.Invalid("a floor id is used twice", path=["floors"])
+    house = House(enabled=data["enabled"], floors=floors)
+    if len(set(house.area_ids)) != len(house.area_ids):
+        raise probatio.Invalid("an area is placed twice", path=["floors"])
+    return house
+
+
+def _floor_from_dict(data: dict[str, Any]) -> Floor:
     rooms = tuple(
         Room(
             area_id=room["area_id"],
@@ -254,9 +327,6 @@ def house_from_dict(raw: dict[str, Any]) -> House:
         )
         for room in data["rooms"]
     )
-    area_ids = [room.area_id for room in rooms]
-    if len(set(area_ids)) != len(area_ids):
-        raise probatio.Invalid("an area is placed twice", path=["rooms"])
     doors = tuple(
         Door(
             id=door["id"],
@@ -290,8 +360,9 @@ def house_from_dict(raw: dict[str, Any]) -> House:
         for radiator in data["radiators"]
     )
     plan = data["plan"]
-    return House(
-        enabled=data["enabled"],
+    return Floor(
+        id=data["id"],
+        floor_id=data["floor_id"],
         plan=Plan(
             width=plan["width"],
             height=plan["height"],
@@ -309,19 +380,26 @@ def house_from_dict(raw: dict[str, Any]) -> House:
 
 def house_to_dict(house: House) -> dict[str, Any]:
     """Turn a house back into the JSON the store and the panel use."""
+    return {
+        "enabled": house.enabled,
+        "floors": [_floor_to_dict(floor) for floor in house.floors],
+    }
 
+
+def _floor_to_dict(floor: Floor) -> dict[str, Any]:
     def points(seq: tuple[Point, ...] | None) -> list[list[float]] | None:
         return None if seq is None else [list(p) for p in seq]
 
     return {
-        "enabled": house.enabled,
+        "id": floor.id,
+        "floor_id": floor.floor_id,
         "plan": {
-            "width": house.plan.width,
-            "height": house.plan.height,
-            "svg": house.plan.svg,
-            "scale": house.plan.scale,
-            "inner_wall": house.plan.inner_wall,
-            "outer_wall": house.plan.outer_wall,
+            "width": floor.plan.width,
+            "height": floor.plan.height,
+            "svg": floor.plan.svg,
+            "scale": floor.plan.scale,
+            "inner_wall": floor.plan.inner_wall,
+            "outer_wall": floor.plan.outer_wall,
         },
         "rooms": [
             {
@@ -331,7 +409,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "temperature_entity_id": r.temperature_entity_id,
                 "heating_entity_ids": list(r.heating_entity_ids),
             }
-            for r in house.rooms
+            for r in floor.rooms
         ],
         "doors": [
             {
@@ -342,7 +420,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "swing_flipped": d.swing_flipped,
                 "locked": list(d.locked),
             }
-            for d in house.doors
+            for d in floor.doors
         ],
         "openings": [
             {
@@ -353,7 +431,7 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "line": points(o.line),
                 "locked": list(o.locked),
             }
-            for o in house.openings
+            for o in floor.openings
         ],
         "radiators": [
             {
@@ -363,6 +441,6 @@ def house_to_dict(house: House) -> dict[str, Any]:
                 "line": points(h.line),
                 "locked": list(h.locked),
             }
-            for h in house.radiators
+            for h in floor.radiators
         ],
     }

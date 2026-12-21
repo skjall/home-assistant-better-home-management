@@ -21,7 +21,14 @@ from custom_components.better_home_heating.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 
-from .conftest import FRONT_DOOR, KITCHEN_DOOR, WINDOW, house_dict
+from .conftest import (
+    FRONT_DOOR,
+    KITCHEN_DOOR,
+    LIVING_DOOR,
+    WINDOW,
+    flat_dict,
+    house_dict,
+)
 
 
 def cold(hass: HomeAssistant, entry: MockConfigEntry, area: str) -> Any:
@@ -61,13 +68,26 @@ async def test_the_sensors_follow_the_contacts(
     assert cold(hass, setup_entry, "hall").state == STATE_OFF
 
     hass.states.async_set(KITCHEN_DOOR, "on")
+    hass.states.async_set(LIVING_DOOR, "on")
     await hass.async_block_till_done()
-    bedroom = cold(hass, setup_entry, "bedroom")
-    assert bedroom.state == STATE_ON
-    assert bedroom.attributes["source"] == WINDOW
-    assert bedroom.attributes["path"] == ["kitchen", "hall", "living", "bedroom"]
-    assert bedroom.attributes["doors"] == [KITCHEN_DOOR]
+    living = cold(hass, setup_entry, "living")
+    assert living.state == STATE_ON
+    assert living.attributes["source"] == WINDOW
+    assert living.attributes["path"] == ["kitchen", "hall", "living"]
+    assert living.attributes["doors"] == [KITCHEN_DOOR, LIVING_DOOR]
     assert cold(hass, setup_entry, "hall").attributes["doors"] == [KITCHEN_DOOR]
+    # The bedroom door has no contact, so it counts as closed.
+    assert cold(hass, setup_entry, "bedroom").state == STATE_OFF
+
+
+async def test_a_contact_in_an_unknown_state_counts_as_closed(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
+    hass.states.async_set(WINDOW, "on")
+    hass.states.async_set(KITCHEN_DOOR, "unknown")
+    await hass.async_block_till_done()
+    assert cold(hass, setup_entry, "kitchen").state == STATE_ON
+    assert cold(hass, setup_entry, "hall").state == STATE_OFF
 
 
 async def test_the_front_door_counts_after_its_delay_exactly(
@@ -120,8 +140,8 @@ async def test_a_store_that_no_longer_validates_is_retried_not_replaced(
     areas: None,
 ) -> None:
     broken = house_dict()
-    broken["doors"][0]["areas"] = ["hall"]
-    hass_storage[STORAGE_KEY] = {"version": 1, "key": STORAGE_KEY, "data": broken}
+    broken["floors"][0]["doors"][0]["areas"] = ["hall"]
+    hass_storage[STORAGE_KEY] = {"version": 2, "key": STORAGE_KEY, "data": broken}
     mock_config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
     assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
@@ -148,7 +168,7 @@ async def test_diagnostics_never_carry_ids_or_the_plan(
     text = str(diagnostics)
     for secret in ("kitchen", "hall", WINDOW, KITCHEN_DOOR):
         assert secret not in text
-    assert diagnostics["house"]["rooms"][0]["shape"] == "**REDACTED**"
+    assert diagnostics["house"]["floors"][0]["rooms"][0]["shape"] == "**REDACTED**"
     assert diagnostics["result"]["affected"]
 
 
@@ -179,8 +199,8 @@ async def test_a_room_taken_off_the_plan_takes_its_device(
     assert not await async_remove_config_entry_device(hass, setup_entry, device)
 
     house = house_dict()
-    house["rooms"] = house["rooms"][:3]
-    house["doors"] = house["doors"][:2]
+    house["floors"][0]["rooms"] = house["floors"][0]["rooms"][:3]
+    house["floors"][0]["doors"] = house["floors"][0]["doors"][:2]
     await setup_entry.runtime_data.async_save(house)
     await hass.async_block_till_done()
     assert bedroom() is None
@@ -268,3 +288,20 @@ async def test_a_room_device_is_named_after_its_area(
     ar.async_get(hass).async_update("kitchen", name="Cooking")
     await hass.async_block_till_done()
     assert name() == "Cooking Better Home Heating"
+
+
+async def test_a_version_1_store_loads_as_the_first_floor(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    mock_config_entry: MockConfigEntry,
+    areas: None,
+    contacts: None,
+) -> None:
+    hass_storage[STORAGE_KEY] = {"version": 1, "key": STORAGE_KEY, "data": flat_dict()}
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    house = mock_config_entry.runtime_data.house
+    assert [floor.id for floor in house.floors] == ["floor_1"]
+    assert house.area_ids == ["hall", "kitchen", "living", "bedroom"]
+    assert cold(hass, mock_config_entry, "bedroom").state == STATE_OFF

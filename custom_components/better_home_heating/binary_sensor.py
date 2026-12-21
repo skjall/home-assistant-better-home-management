@@ -69,7 +69,7 @@ class ColdRoomSensor(BetterHomeHeatingEntity, BinarySensorEntity):
         return {
             "source": source.entity_id if source else None,
             "path": list(cause.areas),
-            # Contacts only: a passage has nothing an automation could look at.
+            # The cold only passes doors whose contact reports open.
             "doors": [
                 entity_id
                 for d in cause.doors

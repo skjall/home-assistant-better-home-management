@@ -7,7 +7,8 @@
 // - The normal state is grey. Colour marks only what deviates: an opening
 //   letting cold in, a room the cold reaches, a contact that cannot report.
 // - Colour never carries a state alone. Affected rooms are hatched, open
-//   openings are thick and carry an icon, unavailable contacts are dashed.
+//   openings are thick and carry an icon, unavailable contacts are dashed,
+//   doors and windows without a contact are dotted.
 // - The way the cold takes is drawn as arrows across the doors it passes.
 
 const GRID = 10;
@@ -44,8 +45,8 @@ const ICON = {
   delete: "mdi:delete-outline",
   power: "mdi:home-thermometer",
   off: "mdi:home-off-outline",
-  passage: "mdi:door-open",
   chevron: "mdi:chevron-right",
+  addFloor: "mdi:layers-plus",
 };
 
 // --- geometry ---------------------------------------------------------------
@@ -113,12 +114,13 @@ function doorSymbol(state, a, b, unit, wall = 0, flipped = false, showSwing = fa
   const n = normal(a, b).map((v) => (flipped ? -v : v));
   let out = frame(a, b, unit, wall);
   if (state === "open") return out + doorSwing(a, b, n, unit);
-  if (showSwing && state !== "passage") out += doorSwing(a, b, n, unit, true);
+  if (showSwing && state !== "no_sensor") out += doorSwing(a, b, n, unit, true);
   if (state === "closed") {
     // Closed: the leaf lies in the gap, as thin as when it stands open.
     out += line(a, b, "leaf", unit * 0.5);
-  } else if (state === "passage") {
-    out += line(a, b, "passage", unit * 0.5, `stroke-dasharray="0 ${unit * 1.3}"`);
+  } else if (state === "no_sensor") {
+    // Dotted like a window without a sensor: drawn where it is, nothing reports it.
+    out += line(a, b, "nosensor", unit * 0.5, `stroke-dasharray="0 ${unit * 1.3}"`);
   } else {
     out += line(a, b, `leaf ${state}`, unit * 0.45, `stroke-dasharray="${unit * 1.2} ${unit * 0.8}"`);
   }
@@ -134,7 +136,7 @@ function windowSymbol(look, a, b, unit, wall = 0) {
     out += line(a, b, "glass", unit * 0.7);
     out += line(shift(a, 1), shift(b, 1), "pane", unit * 0.25) + line(shift(a, -1), shift(b, -1), "pane", unit * 0.25);
   } else if (look === "no_sensor") {
-    // Dotted like a passage: drawn where it is, no sensor behind it.
+    // Dotted like a door without a sensor: drawn where it is, nothing reports it.
     const dots = `stroke-dasharray="0 ${unit * 1.3}"`;
     out += line(shift(a, 1), shift(b, 1), "pane nosensor", unit * 0.4, dots) + line(shift(a, -1), shift(b, -1), "pane nosensor", unit * 0.4, dots);
   } else if (look === "source") {
@@ -177,8 +179,7 @@ function radiatorSymbol(heating, a, b, unit, side, wall = 0) {
 const CONTACT_LOOK = {
   open: { icon: { door: ICON.door, opening: ICON.opening }, tone: { door: "calm", opening: "cold" }, label: "open" },
   closed: { icon: { door: ICON.door, opening: ICON.opening }, tone: { door: "calm", opening: "calm" }, label: "closed" },
-  passage: { icon: { door: ICON.passage, opening: ICON.passage }, tone: { door: "calm", opening: "calm" }, label: "always_open" },
-  no_sensor: { icon: { door: ICON.opening, opening: ICON.opening }, tone: { door: "muted", opening: "muted" }, label: "no_sensor" },
+  no_sensor: { icon: { door: ICON.door, opening: ICON.opening }, tone: { door: "muted", opening: "muted" }, label: "no_sensor" },
   unavailable: { icon: { door: ICON.unavailable, opening: ICON.unavailable }, tone: { door: "muted", opening: "muted" }, label: "problem_unavailable" },
   missing: { icon: { door: ICON.problem, opening: ICON.problem }, tone: { door: "warn", opening: "warn" }, label: "problem_missing_entity" },
 };
@@ -345,6 +346,8 @@ class BetterHomeHeatingPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._house = null;
     this._draft = null;
+    // The floor shown, by id; unset or gone, the first one.
+    this._floor = null;
     this._result = null;
     this._t = {};
     this._selected = null;
@@ -428,7 +431,38 @@ class BetterHomeHeatingPanel extends HTMLElement {
 
   get _isAdmin() { return !!this._hass?.user?.is_admin; }
   get _editing() { return this._draft !== null; }
-  get _model() { return this._draft || this._house; }
+  // The floor shown, of the draft while editing: everything drawn is on it.
+  get _model() { return this._floorOf(this._draft || this._house); }
+
+  _floorOf(house) {
+    if (!house) return null;
+    return house.floors.find((f) => f.id === this._floor) || house.floors[0];
+  }
+
+  // The whole house as one model, for what spans floors: lists, chains, labels.
+  _whole(house) {
+    const all = Object.fromEntries(Object.values(KINDS).map((k) => [k.list, house.floors.flatMap((f) => f[k.list] || [])]));
+    return { ...this._floorOf(house), ...all };
+  }
+
+  // Show the floor the object `sel` is drawn on.
+  _showFloorOf(sel) {
+    const floor = (this._draft || this._house)?.floors.find((f) => this._objectOf(f, sel));
+    if (floor) this._floor = floor.id;
+  }
+
+  _floorName(floor, index) {
+    return this._hass.floors?.[floor.floor_id]?.name || this.tr("floor_n", { n: index + 1 });
+  }
+
+  // A house with one floor shows nothing of floors: it looks as it always did.
+  get _hasFloors() { return ((this._draft || this._house)?.floors.length || 0) > 1; }
+
+  _floorChoice() {
+    if (!this._hasFloors) return "";
+    const floors = (this._draft || this._house).floors;
+    return `<div class="floor">${this._choice("floor", floors.map((f, i) => ({ value: f.id, label: this._floorName(f, i) })), this._model.id)}</div>`;
+  }
 
   // --- Home Assistant lookups ---------------------------------------------
 
@@ -455,20 +489,20 @@ class BetterHomeHeatingPanel extends HTMLElement {
   // How the backend saw a door or opening. While editing, a new object has
   // no verdict yet; it shows as what it will be once a contact reports.
   _look(id, entityId) {
-    return this._result?.looks?.[id] ?? (entityId ? "closed" : "passage");
+    return this._result?.looks?.[id] ?? (entityId ? "closed" : "no_sensor");
   }
 
   _openingName(opening) {
     return opening.entity_id ? this._entityName(opening.entity_id) : `${this._areaName(opening.area_id)} – ${this.tr("no_sensor")}`;
   }
 
-  // Rooms joined by open doors or passages form one zone: area id -> zone id.
+  // Rooms joined by open doors form one zone: area id -> zone id.
   _zones(model) {
     const parent = new Map(model.rooms.map((r) => [r.area_id, r.area_id]));
     const find = (x) => { while (parent.get(x) !== x) x = parent.get(x); return x; };
     for (const door of model.doors) {
       const look = this._look(door.id, door.entity_id);
-      if ((look === "open" || look === "passage") && door.areas.every((a) => parent.has(a))) {
+      if (look === "open" && door.areas.every((a) => parent.has(a))) {
         parent.set(find(door.areas[0]), find(door.areas[1]));
       }
     }
@@ -608,14 +642,14 @@ class BetterHomeHeatingPanel extends HTMLElement {
         ${problems ? `<button class="icon badged" data-action="next-problem" title="${esc(this.tr("problems"))}"><ha-icon icon="${ICON.problem}"></ha-icon><span class="count">${problems}</span></button>` : ""}
         ${this._isAdmin ? `<button class="icon" data-action="edit" title="${esc(this.tr("edit"))}"><ha-icon icon="${ICON.edit}"></ha-icon></button>` : ""}`;
     }
-    return `${left}<h1>${esc(this.tr("title"))}</h1><div class="spacer"></div>${right}`;
+    return `${left}<h1>${esc(this.tr("title"))}</h1>${this._floorChoice()}<div class="spacer"></div>${right}`;
   }
 
   _renderTools() {
     const tool = (name, icon, label) =>
       `<button class="tool ${this._tool === name ? "active" : ""}" data-action="tool" data-tool="${name}" title="${esc(label)}" aria-pressed="${this._tool === name}">
          <ha-icon icon="${icon}"></ha-icon><span>${esc(label)}</span></button>`;
-    const imported = !!this._draft.plan.svg;
+    const imported = !!this._model.plan.svg;
     return `
       <div class="toolrow">
         ${tool("select", ICON.select, this.tr("tool_select"))}
@@ -623,7 +657,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
         ${tool("door", ICON.door, this.tr("tool_door"))}
         ${tool("opening", ICON.opening, this.tr("tool_opening"))}
         ${tool("radiator", ICON.radiator, this.tr("tool_radiator"))}
-        ${tool("measure", ICON.measure, this.tr("tool_measure")).replace('class="tool', `class="tool${this._draft.plan.scale ? "" : " unset"}`)}
+        ${tool("measure", ICON.measure, this.tr("tool_measure")).replace('class="tool', `class="tool${this._model.plan.scale ? "" : " unset"}`)}
         <button class="tool" data-action="import" title="${esc(this.tr("tool_import"))}"><ha-icon icon="${ICON.import}"></ha-icon><span>${esc(this.tr("tool_import"))}</span></button>
       </div>
 `;
@@ -1006,6 +1040,8 @@ class BetterHomeHeatingPanel extends HTMLElement {
       return `${this._renderEditDetails(model)}
         <div class="card-actions"><button class="primary" data-action="apply"><ha-icon icon="${ICON.done}"></ha-icon>${esc(this.tr("apply"))}</button></div>`;
     }
+    // Lists and chains span every floor.
+    model = this._whole(this._house);
     const sel = this._selected;
     if (sel?.type === "room") return this._renderRoomDetails(model, sel.id);
     if (sel?.type === "door" || sel?.type === "opening") return this._renderContactDetails(model, sel);
@@ -1072,8 +1108,8 @@ class BetterHomeHeatingPanel extends HTMLElement {
         <rect x="2" y="3" width="44" height="20" fill="url(#legend-warm)" class="legend-warm"/>`, this.tr("legend_warm", { from: WARM_FROM, to: WARM_TO }))}
       ${item(wall(doorSymbol("open", [32, 18], [14, 18], u)), this.tr("legend_door_open"))}
       ${item(wall(doorSymbol("closed", [14, 18], [32, 18], u)), this.tr("legend_door_closed"))}
-      ${item(wall(doorSymbol("passage", [12, 18], [36, 18], u)), this.tr("legend_passage"))}
       ${item(wall(doorSymbol("unavailable", [12, 18], [36, 18], u)) + badge(ICON.unavailable, "muted"), this.tr("legend_unavailable"))}
+      ${item(wall(doorSymbol("no_sensor", [12, 18], [36, 18], u)), this.tr("legend_door_no_sensor"))}
       ${item(wall(windowSymbol("no_sensor", [8, 18], [40, 18], u)), this.tr("legend_no_sensor"))}
       ${item(wall(radiatorSymbol(false, [10, 18], [38, 18], u, -1)), this.tr("legend_radiator"))}
       ${item(wall(radiatorSymbol(true, [10, 18], [38, 18], u, -1)), this.tr("legend_radiator_heating"))}
@@ -1106,9 +1142,9 @@ class BetterHomeHeatingPanel extends HTMLElement {
       chips.push(`<button class="chip cold" data-action="select" data-type="opening" data-id="${esc(cause.source)}"><ha-icon icon="${ICON.source}"></ha-icon>${esc(source ? this._entityName(source.entity_id) : cause.source)}</button>`);
       cause.doors.forEach((doorId, i) => {
         const door = model.doors.find((d) => d.id === doorId);
-        const label = door?.entity_id ? this._entityName(door.entity_id) : this.tr("passage");
+        const label = door?.entity_id ? this._entityName(door.entity_id) : doorId;
         chips.push(`<ha-icon icon="${ICON.chevron}" class="muted sep"></ha-icon>`);
-        chips.push(`<button class="chip" data-action="select" data-type="door" data-id="${esc(doorId)}"><ha-icon icon="${door?.entity_id ? ICON.door : ICON.passage}"></ha-icon>${esc(label)}</button>`);
+        chips.push(`<button class="chip" data-action="select" data-type="door" data-id="${esc(doorId)}"><ha-icon icon="${ICON.door}"></ha-icon>${esc(label)}</button>`);
         chips.push(`<ha-icon icon="${ICON.chevron}" class="muted sep"></ha-icon>`);
         chips.push(`<span class="chip ${i === cause.doors.length - 1 ? "cold-soft" : ""}">${esc(this._areaName(cause.areas[i + 1]))}</span>`);
       });
@@ -1454,7 +1490,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
   // The wall nearest `point` within `reach`, at least `minLength` long.
   _nearestWall(point, reach, minLength = 0) {
     let best = null, bestD = reach;
-    for (const room of this._draft.rooms) {
+    for (const room of this._model.rooms) {
       for (const [p, q] of edges(room.shape || [])) {
         const d = dist(point, project(point, p, q));
         if (d < bestD && dist(p, q) >= minLength) { bestD = d; best = [p, q]; }
@@ -1465,7 +1501,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
 
   // A segment of `length` on the wall nearest `center`, kept inside that wall.
   _placeOnWall(center, length) {
-    const wall = this._nearestWall(center, planUnit(this._draft) * 6, length);
+    const wall = this._nearestWall(center, planUnit(this._model) * 6, length);
     return wall ? { line: segmentOnWall(wall, center, length), wall } : null;
   }
 
@@ -1594,19 +1630,21 @@ class BetterHomeHeatingPanel extends HTMLElement {
   _renderEditDetails(model) {
     const sel = this._selected;
     // Choices as data; choice() decides how they are offered.
-    const areaOptions = (current, exclude = []) => [{ value: "", label: this.tr("no_area") },
-      ...Object.values(this._hass.areas || {}).sort((a, b) => a.name.localeCompare(b.name))
+    // Rooms take the areas of their floor; doors, windows and radiators any
+    // area, so a stair door can join rooms on two floors.
+    const areaOptions = (current, exclude = [], areas = Object.values(this._hass.areas || {})) => [{ value: "", label: this.tr("no_area") },
+      ...areas.sort((a, b) => a.name.localeCompare(b.name))
         .filter((a) => a.area_id === current || !exclude.includes(a.area_id))
         .map((a) => ({ value: a.area_id, label: a.name }))];
-    const sensorOptions = (current, areas, allowPassage) => this._entityOptions(
-      this._contacts().map((st) => st.entity_id), current, areas, this.tr(allowPassage ? "passage" : "no_sensor"));
+    const sensorOptions = (current, areas) => this._entityOptions(
+      this._contacts().map((st) => st.entity_id), current, areas, this.tr("no_sensor"));
     const choice = (field, options, current) => this._choice(field, options, current);
 
     if (sel?.type === "room" || sel?.type === "shape") {
       const room = this._objectOf(model, sel);
-      const used = model.rooms.map((r) => r.area_id);
+      const used = this._whole(this._draft).rooms.map((r) => r.area_id);
       return `<div class="head"><h2>${esc(this.tr("room"))}</h2></div>
-        <label>${esc(this.tr("area"))}${choice("room-area", areaOptions(room?.area_id || "", used), room?.area_id || "")}</label>
+        <label>${esc(this.tr("area"))}${choice("room-area", areaOptions(room?.area_id || "", used, this._floorAreas(model)), room?.area_id || "")}</label>
         ${room ? this._roomSizeFields(room, model) : ""}
         ${room ? this._roomEntityFields(room, choice) : ""}
         ${room ? `${this._deleteButton(sel.type)}` : ""}`;
@@ -1619,7 +1657,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
           <label>&nbsp;${choice("door-b", areaOptions(door.areas[1]), door.areas[1])}</label>
           ${this._segmentFields(door, model)}
           ${this._swingFields(door, model, choice)}
-          <label>${esc(this.tr("sensor"))}${choice("door-sensor", sensorOptions(door.entity_id, door.areas, true), door.entity_id || "")}</label>
+          <label>${esc(this.tr("sensor"))}${choice("door-sensor", sensorOptions(door.entity_id, door.areas), door.entity_id || "")}</label>
           ${this._deleteButton(sel.type)}`;
       }
     }
@@ -1629,7 +1667,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
         return `<div class="head"><h2>${esc(this.tr("opening"))}</h2></div>
           <label>${esc(this.tr("area"))}${choice("opening-area", areaOptions(opening.area_id), opening.area_id)}</label>
           ${this._segmentFields(opening, model)}
-          <label>${esc(this.tr("sensor"))}${choice("opening-sensor", sensorOptions(opening.entity_id, [opening.area_id], false), opening.entity_id || "")}</label>
+          <label>${esc(this.tr("sensor"))}${choice("opening-sensor", sensorOptions(opening.entity_id, [opening.area_id]), opening.entity_id || "")}</label>
           <label>${esc(this.tr("delay"))}<span class="inline"><input type="number" min="0" max="${this._maxDelay}" step="5" data-field="opening-delay" value="${opening.delay}"> ${esc(this.tr("seconds"))}</span></label>
           ${this._deleteButton(sel.type)}`;
       }
@@ -1652,19 +1690,40 @@ class BetterHomeHeatingPanel extends HTMLElement {
           ${this._deleteButton(sel.type)}`;
       }
     }
-    const unplaced = Object.values(this._hass.areas || {}).filter((a) => !model.rooms.some((r) => r.area_id === a.area_id));
-    return `${unplaced.length ? `<h3>${esc(this.tr("unplaced"))}</h3><div class="chips">${unplaced.map((a) => `<span class="chip dashed">${esc(a.name)}</span>`).join("")}</div>` : ""}
+    const placed = new Set(this._whole(this._draft).rooms.map((r) => r.area_id));
+    const unplaced = this._floorAreas(model).filter((a) => !placed.has(a.area_id));
+    return `${this._floorFields(model, choice)}<button class="text" data-action="add-floor"><ha-icon icon="${ICON.addFloor}"></ha-icon>${esc(this.tr("add_floor"))}</button>${unplaced.length ? `<h3>${esc(this.tr("unplaced"))}</h3><div class="chips">${unplaced.map((a) => `<span class="chip dashed">${esc(a.name)}</span>`).join("")}</div>` : ""}
       ${model.plan.svg ? `<button class="text danger" data-action="remove-import"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("remove_import"))}</button>` : ""}`;
+  }
+
+  // The areas a floor offers: those of its Home Assistant floor and those on
+  // no floor; every area while it is bound to none.
+  _floorAreas(floor) {
+    const areas = Object.values(this._hass.areas || {});
+    return floor.floor_id ? areas.filter((a) => !a.floor_id || a.floor_id === floor.floor_id) : areas;
+  }
+
+  _floorFields(floor, choice) {
+    if (!this._hasFloors) return "";
+    const index = this._draft.floors.indexOf(floor);
+    const haFloors = [{ value: "", label: this.tr("no_ha_floor") },
+      ...Object.values(this._hass.floors || {}).sort((a, b) => (a.level ?? 0) - (b.level ?? 0) || a.name.localeCompare(b.name))
+        .map((f) => ({ value: f.floor_id, label: f.name }))];
+    return `<div class="head"><h2>${esc(this._floorName(floor, index))}</h2></div>
+      <label>${esc(this.tr("ha_floor"))}${choice("floor-ha", haFloors, floor.floor_id || "")}</label>
+      <button class="text danger" data-action="delete-floor"><ha-icon icon="${ICON.delete}"></ha-icon>${esc(this.tr("delete_floor"))}</button>`;
   }
 
   // --- editing --------------------------------------------------------------
 
+  // `mutate` gets the floor shown and the whole draft house.
   _change(mutate) {
     const before = clone(this._draft);
-    mutate(this._draft);
+    const floorBefore = this._floorOf(before);
+    mutate(this._model, this._draft);
     // Locked sizes hold through every change; one that cannot keep them
     // does not happen.
-    if (!this._keepLocks(before, this._draft)) {
+    if (this._model.id === floorBefore.id && !this._keepLocks(floorBefore, this._model)) {
       this._draft = before;
       this._toast(this.tr("size_locked"));
       this._render();
@@ -1684,7 +1743,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
   }
 
   _snap(p) {
-    const model = this._draft;
+    const model = this._model;
     const unit = planUnit(model);
     const tol = (SNAP / 100) * unit * 10;
     let best = null, bestD = tol;
@@ -1699,18 +1758,18 @@ class BetterHomeHeatingPanel extends HTMLElement {
   }
 
   _gridSnap(v) {
-    const g = GRID * (planUnit(this._draft) / 10);
+    const g = GRID * (planUnit(this._model) / 10);
     return Math.round(v / g) * g;
   }
 
   // Doors and openings lie on a wall: snap the segment onto the nearest edge.
   _snapToEdge(a, b) {
-    const wall = this._nearestWall(mid(a, b), planUnit(this._draft) * 3);
+    const wall = this._nearestWall(mid(a, b), planUnit(this._model) * 3);
     return wall ? [project(a, ...wall), project(b, ...wall)] : [a, b];
   }
 
   _areasBeside(a, b) {
-    const unit = planUnit(this._draft);
+    const unit = planUnit(this._model);
     const m = mid(a, b);
     const n = normal(a, b);
     const found = [];
@@ -1750,10 +1809,11 @@ class BetterHomeHeatingPanel extends HTMLElement {
       this._render();
     }
     const sel = this._selected;
-    const obj = this._objectOf(this._draft, sel);
+    const obj = this._objectOf(this._model, sel);
     if (!obj || !(KINDS[sel.type].wall ? obj.line : obj.shape)) return;
     this._gesture = { kind: handle ? "handle" : "move", handle: handle?.dataset.handle, sel, start: this._point(e),
-      orig: clone(this._draft), moved: false };
+      house: clone(this._draft), moved: false };
+    this._gesture.orig = this._floorOf(this._gesture.house);
     this._svg.setPointerCapture(e.pointerId);
     e.preventDefault();
   }
@@ -1766,15 +1826,15 @@ class BetterHomeHeatingPanel extends HTMLElement {
 
   // Move or resize the selected object, from the state at the start of the drag.
   _dragTo(g, raw) {
-    const unit = planUnit(this._draft);
+    const unit = planUnit(this._model);
     if (!g.moved) {
       if (dist(raw, g.start) < unit * 0.4) return;
       g.moved = true;
-      this._undo.push(clone(g.orig));
+      this._undo.push(clone(g.house));
       this._redo = [];
     }
     const d = [this._gridSnap(raw[0] - g.start[0]), this._gridSnap(raw[1] - g.start[1])];
-    const model = this._draft;
+    const model = this._model;
     const obj = this._objectOf(model, g.sel);
     const orig = this._objectOf(g.orig, g.sel);
     if (!KINDS[g.sel.type].wall) {
@@ -1835,11 +1895,11 @@ class BetterHomeHeatingPanel extends HTMLElement {
     if (!this._gesture) return;
     if (this._gesture.kind) {
       this._dragTo(this._gesture, this._point(e));
-      this._renderPlan(this._draft);
+      this._renderPlan(this._model);
       // The typed sizes follow the drag.
-      const obj = this._objectOf(this._draft, this._gesture.sel);
+      const obj = this._objectOf(this._model, this._gesture.sel);
       if (obj?.line && this._hasScale()) {
-        for (const [name, cm] of Object.entries(this._segmentSizes(obj.line, this._draft))) {
+        for (const [name, cm] of Object.entries(this._segmentSizes(obj.line, this._model))) {
           const field = this.shadowRoot.querySelector(`.details [data-field="${name}"]`);
           if (field && cm !== null) field.value = cm;
         }
@@ -1852,13 +1912,13 @@ class BetterHomeHeatingPanel extends HTMLElement {
     if (this._tool === "room") {
       const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
       this._gesture.preview = `<rect class="preview" x="${x}" y="${y}" width="${Math.abs(a[0] - b[0])}" height="${Math.abs(a[1] - b[1])}"/>`;
-      this._gesture.dims = this._dimsForRoom([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]], this._draft);
+      this._gesture.dims = this._dimsForRoom([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]], this._model);
     } else {
       const [s, t] = this._snapToEdge(a, b);
       this._gesture.preview = `<line class="preview ${this._tool}" x1="${s[0]}" y1="${s[1]}" x2="${t[0]}" y2="${t[1]}"/>`;
-      this._gesture.dims = this._dimsForSegment([s, t], this._draft);
+      this._gesture.dims = this._dimsForSegment([s, t], this._model);
     }
-    this._renderPlan(this._draft);
+    this._renderPlan(this._model);
   }
 
   _onPointerUp(e) {
@@ -1873,7 +1933,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
       return;
     }
     const [a, b] = [g.start, g.end];
-    const unit = planUnit(this._draft);
+    const unit = planUnit(this._model);
     if (dist(a, b) < unit) { this._render(); return; }
     if (this._tool === "room") {
       if (Math.abs(a[0] - b[0]) < unit || Math.abs(a[1] - b[1]) < unit) { this._render(); return; }
@@ -1896,10 +1956,10 @@ class BetterHomeHeatingPanel extends HTMLElement {
     // Drawing over a door, window or radiator of the same kind makes it
     // longer instead of adding a second one on top.
     const kind = KINDS[this._tool].list;
-    const hit = (this._draft[kind] || []).find((o) => o.line && overlapOnWall(o.line, [s, t], unit));
+    const hit = (this._model[kind] || []).find((o) => o.line && overlapOnWall(o.line, [s, t], unit));
     if (hit) {
       const longer = sameWay(hit.line, spanOnWall(hit.line, [s, t]));
-      if (!this._holds(hit, longer, this._draft)) this._toast(this.tr("size_locked"));
+      if (!this._holds(hit, longer, this._model)) this._toast(this.tr("size_locked"));
       else this._change((m) => { m[kind].find((o) => o.id === hit.id).line = longer; });
       this._selected = { type: this._tool, id: hit.id };
       this._render();
@@ -1927,7 +1987,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
     const target = e.target.closest?.("[data-type]") || e.target;
     if (this._editing && this._tool === "polygon") {
       const p = this._snap(this._point(e));
-      const unit = planUnit(this._draft);
+      const unit = planUnit(this._model);
       if (this._polygon?.length >= 3 && dist(p, this._polygon[0]) < this._handleRadius() * 1.5) {
         const shape = this._polygon;
         this._polygon = null;
@@ -1938,7 +1998,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
         return;
       }
       this._polygon = [...(this._polygon || []), p];
-      this._renderPlan(this._draft);
+      this._renderPlan(this._model);
       return;
     }
     if (this._editing && this._tool === "assign") {
@@ -1946,7 +2006,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
       const shape = this.shadowRoot.elementsFromPoint(e.clientX, e.clientY)
         .find((el) => el instanceof SVGGeometryElement && el.id && el.closest("g.import"));
       if (shape) {
-        const room = this._draft.rooms.find((r) => r.svg_id === shape.id);
+        const room = this._model.rooms.find((r) => r.svg_id === shape.id);
         this._selected = room ? { type: "room", id: room.area_id } : { type: "shape", id: shape.id };
         this._render();
       }
@@ -2047,7 +2107,18 @@ class BetterHomeHeatingPanel extends HTMLElement {
   }
 
   _applyField(field, value) {
+    if (field === "floor") {
+      this._floor = value;
+      this._selected = null;
+      this._polygon = null;
+      this._render();
+      return;
+    }
     if (!this._editing) return;
+    if (field === "floor-ha") {
+      this._change((m) => { m.floor_id = value || null; });
+      return;
+    }
     const sel = this._selected;
     if (field === "inner-wall" || field === "outer-wall") {
       const cm = parseNumber(value);
@@ -2067,12 +2138,12 @@ class BetterHomeHeatingPanel extends HTMLElement {
       // free follows.
       const cm = parseNumber(value);
       const name = field.slice(4);
-      const obj = this._objectOf(this._draft, sel);
+      const obj = this._objectOf(this._model, sel);
       if (cm === null || (name === "width" ? cm <= 0 : cm < 0) || !obj?.line || !this._hasScale()) { this._refuseInput(); return; }
       const locked = [...(obj.locked || []).filter((n) => n !== name), name].slice(-this._maxLocks);
-      const sizes = this._sizesByName(obj.line, this._draft);
+      const sizes = this._sizesByName(obj.line, this._model);
       sizes[name] = cm;
-      const line = this._placeBySizes(obj.line, sizes, locked, this._draft);
+      const line = this._placeBySizes(obj.line, sizes, locked, this._model);
       if (!line) { this._refuseInput(); return; }
       this._change((m) => {
         const o = this._objectOf(m, sel);
@@ -2181,14 +2252,17 @@ class BetterHomeHeatingPanel extends HTMLElement {
     const draft = this._draft;
     // Rooms still waiting for an area cannot be stored; they stay in the
     // editor with their field marked rather than vanishing.
-    const incomplete = draft.rooms.find((r) => !this._hass.areas?.[r.area_id])
-      || draft.doors.find((d) => d.areas.some((a) => !a))
-      || draft.openings.find((o) => !o.area_id)
-      || (draft.radiators || []).find((h) => !h.area_id);
-    if (incomplete) {
-      this._selected = incomplete.area_id !== undefined && draft.rooms.includes(incomplete)
+    const missing = (floor) => floor.rooms.find((r) => !this._hass.areas?.[r.area_id])
+      || floor.doors.find((d) => d.areas.some((a) => !a))
+      || floor.openings.find((o) => !o.area_id)
+      || (floor.radiators || []).find((h) => !h.area_id);
+    const floor = draft.floors.find(missing);
+    if (floor) {
+      const incomplete = missing(floor);
+      this._floor = floor.id;
+      this._selected = incomplete.area_id !== undefined && floor.rooms.includes(incomplete)
         ? { type: "room", id: incomplete.area_id }
-        : { type: this._objectType(draft, incomplete.id), id: incomplete.id };
+        : { type: this._objectType(floor, incomplete.id), id: incomplete.id };
       this._tool = "select";
       this._render();
       this.shadowRoot.querySelector(".details select")?.focus();
@@ -2204,7 +2278,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
         this._redo = [];
         this._tool = "select";
       }
-      this._selected = this._stillThere(this._house, this._selected);
+      this._selected = this._stillThere(this._floorOf(this._house), this._selected);
       this._toast(this.tr("saved"));
     } catch (err) {
       this._toast(this.tr("save_failed", { reason: this._reason(err) }));
@@ -2224,7 +2298,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
         if (!this._house) break;
         this._draft = clone(this._house);
         // What was selected stays selected: editing starts where you were.
-        this._tool = this._draft.rooms.length || this._draft.plan.svg ? "select" : "room";
+        this._tool = this._model.rooms.length || this._model.plan.svg ? "select" : "room";
         this._render();
         break;
       case "save":
@@ -2237,7 +2311,7 @@ class BetterHomeHeatingPanel extends HTMLElement {
         const lost = this._draft;
         const undo = this._undo, redo = this._redo;
         this._draft = null; this._undo = []; this._redo = []; this._polygon = null;
-        this._selected = this._stillThere(this._house, this._selected);
+        this._selected = this._stillThere(this._floorOf(this._house), this._selected);
         this._render();
         this._toast(this.tr("discarded"), {
           text: this.tr("undo"),
@@ -2300,21 +2374,43 @@ class BetterHomeHeatingPanel extends HTMLElement {
       }
       case "select":
         this._selected = { type: el.dataset.type, id: el.dataset.id };
+        this._showFloorOf(this._selected);
         this._render();
         break;
       case "select-object": {
         const id = el.dataset.id;
-        this._selected = { type: this._objectType(this._model, id), id };
+        this._selected = { type: this._objectType(this._whole(this._draft || this._house), id), id };
+        this._showFloorOf(this._selected);
         this._render();
         break;
       }
+      case "add-floor":
+        this._change((m, house) => {
+          const id = uid("floor");
+          // The same house: the new floor keeps the scale and the walls.
+          house.floors.push({ id, floor_id: null, plan: { ...m.plan, svg: null }, rooms: [], doors: [], openings: [], radiators: [] });
+          this._floor = id;
+        });
+        this._selected = null;
+        this._tool = "room";
+        this._render();
+        break;
+      case "delete-floor":
+        this._change((m, house) => {
+          house.floors = house.floors.filter((f) => f.id !== m.id);
+          this._floor = house.floors[0].id;
+        });
+        this._selected = null;
+        this._render();
+        break;
       case "next-problem": {
         const problems = this._result?.problems || [];
         if (!problems.length) break;
         const ids = problems.map((p) => p.object_id);
         const at = ids.indexOf(this._selected?.id);
         const id = ids[(at + 1) % ids.length];
-        this._selected = { type: this._objectType(this._model, id), id };
+        this._selected = { type: this._objectType(this._whole(this._house), id), id };
+        this._showFloorOf(this._selected);
         this._render();
         break;
       }
@@ -2384,7 +2480,9 @@ const STYLE = `
   color: var(--app-header-text-color, var(--primary-text-color));
   border-bottom: var(--app-header-border-bottom, 1px solid var(--divider-color));
 }
-.toolbar h1 { font-size: 20px; font-weight: 400; margin: 0 0 0 8px; white-space: nowrap; }
+.toolbar h1 { font-size: 20px; font-weight: 400; margin: 0 0 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.toolbar .floor { margin-left: 4px; flex: 0 1 auto; min-width: 6em; }
+.toolbar .floor select, .toolbar .floor input { width: 100%; }
 .spacer { flex: 1; }
 button { font: inherit; color: inherit; cursor: pointer; border: none; background: none; }
 button:disabled { opacity: .38; cursor: default; }
@@ -2466,7 +2564,7 @@ g.import .selected { stroke: var(--primary-color) !important; stroke-width: 3px;
 .sym .ghost { opacity: .7; }
 .sym .glass { stroke: color-mix(in srgb, var(--primary-text-color) 10%, transparent); stroke-linecap: butt; }
 .sym .window-halo { stroke: color-mix(in srgb, var(--tz-cold) 25%, transparent); }
-.sym .passage { stroke: var(--tz-muted); stroke-linecap: round; }
+.sym .nosensor { stroke: var(--tz-muted); stroke-linecap: round; }
 .sym .leaf.unavailable, .sym .pane.unavailable { stroke: var(--tz-muted); }
 .sym .leaf.missing, .sym .pane.missing { stroke: var(--tz-warn); }
 .sym .pane { stroke: var(--tz-wall); }

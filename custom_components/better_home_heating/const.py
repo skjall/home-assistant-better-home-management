@@ -5,7 +5,8 @@ from typing import Final
 DOMAIN: Final = "better_home_heating"
 
 STORAGE_KEY: Final = DOMAIN
-STORAGE_VERSION: Final = 1
+# 2: the house has floors, each with its own plan (1: one plan per house).
+STORAGE_VERSION: Final = 2
 
 PANEL_URL: Final = "better-home-heating"
 PANEL_ELEMENT: Final = "better-home-heating-panel"

@@ -11,7 +11,7 @@ from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
 from custom_components.better_home_heating.const import DOMAIN, STORAGE_KEY
 
-from .conftest import WINDOW, house_dict
+from .conftest import KITCHEN_DOOR, WINDOW, house_dict
 
 SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
@@ -28,7 +28,7 @@ async def test_get_returns_the_house(
     await client.send_json_auto_id({"type": f"{DOMAIN}/get"})
     msg = await client.receive_json()
     assert msg["success"]
-    assert [r["area_id"] for r in msg["result"]["rooms"]] == [
+    assert [r["area_id"] for r in msg["result"]["floors"][0]["rooms"]] == [
         "hall",
         "kitchen",
         "living",
@@ -60,17 +60,17 @@ async def test_save_stores_cleans_and_reloads_for_a_new_room(
     hass_storage: dict[str, Any],
 ) -> None:
     house = house_dict()
-    house["rooms"] = house["rooms"][:3]
-    house["doors"] = house["doors"][:2]
-    house["plan"]["svg"] = SVG
+    house["floors"][0]["rooms"] = house["floors"][0]["rooms"][:3]
+    house["floors"][0]["doors"] = house["floors"][0]["doors"][:2]
+    house["floors"][0]["plan"]["svg"] = SVG
     client = await hass_ws_client(hass)
     await client.send_json_auto_id({"type": f"{DOMAIN}/save", "house": house})
     msg = await client.receive_json()
     assert msg["success"]
     await hass.async_block_till_done()
     stored = hass_storage[STORAGE_KEY]["data"]
-    assert "script" not in stored["plan"]["svg"]
-    assert len(stored["rooms"]) == 3
+    assert "script" not in stored["floors"][0]["plan"]["svg"]
+    assert len(stored["floors"][0]["rooms"]) == 3
     # The room's device and entity go with it.
     assert (
         er.async_get(hass).async_get_entity_id(
@@ -86,19 +86,18 @@ async def test_save_without_a_room_change_recalculates_in_place(
     hass_ws_client: WebSocketGenerator,
 ) -> None:
     house = house_dict()
-    house["doors"][0]["entity_id"] = None  # the kitchen door becomes a passage
+    house["floors"][0]["doors"][0]["entity_id"] = (
+        None  # the kitchen door loses its contact
+    )
     hass.states.async_set(WINDOW, "on")
+    hass.states.async_set(KITCHEN_DOOR, "on")
     await hass.async_block_till_done()
+    assert set(setup_entry.runtime_data.data.affected) == {"kitchen", "hall"}
     client = await hass_ws_client(hass)
     await client.send_json_auto_id({"type": f"{DOMAIN}/save", "house": house})
     assert (await client.receive_json())["success"]
     await hass.async_block_till_done()
-    assert set(setup_entry.runtime_data.data.affected) == {
-        "kitchen",
-        "hall",
-        "living",
-        "bedroom",
-    }
+    assert set(setup_entry.runtime_data.data.affected) == {"kitchen"}
 
 
 async def test_save_refuses_an_invalid_house_with_a_key(
@@ -107,7 +106,7 @@ async def test_save_refuses_an_invalid_house_with_a_key(
     hass_ws_client: WebSocketGenerator,
 ) -> None:
     house = house_dict()
-    house["openings"][0]["delay"] = -1
+    house["floors"][0]["openings"][0]["delay"] = -1
     client = await hass_ws_client(hass)
     await client.send_json_auto_id({"type": f"{DOMAIN}/save", "house": house})
     msg = await client.receive_json()
@@ -121,7 +120,7 @@ async def test_save_refuses_an_unsafe_plan_with_its_reason(
     hass_ws_client: WebSocketGenerator,
 ) -> None:
     house = house_dict()
-    house["plan"]["svg"] = "<svg"
+    house["floors"][0]["plan"]["svg"] = "<svg"
     client = await hass_ws_client(hass)
     await client.send_json_auto_id({"type": f"{DOMAIN}/save", "house": house})
     msg = await client.receive_json()
@@ -182,6 +181,6 @@ async def test_subscribe_carries_how_each_door_and_opening_looks(
     await client.send_json_auto_id({"type": f"{DOMAIN}/subscribe"})
     await client.receive_json()
     looks = (await client.receive_json())["event"]["looks"]
-    assert looks["d_living"] == "passage"
+    assert looks["d_bedroom"] == "no_sensor"
     assert looks["d_kitchen"] == "closed"
     assert looks["o_window"] == "closed"

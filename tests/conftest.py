@@ -14,12 +14,21 @@ from custom_components.better_home_heating.const import DOMAIN, STORAGE_KEY
 WINDOW = "binary_sensor.kitchen_window"
 FRONT_DOOR = "binary_sensor.front_door"
 KITCHEN_DOOR = "binary_sensor.kitchen_door"
+LIVING_DOOR = "binary_sensor.living_door"
 
 
 def house_dict() -> dict[str, Any]:
+    """The invented flat as the only floor of a house."""
+    flat = flat_dict()
+    enabled = flat.pop("enabled")
+    return {"enabled": enabled, "floors": [{"id": "floor_1", **flat}]}
+
+
+def flat_dict() -> dict[str, Any]:
     """Kitchen and living room off a hall; the bedroom off the living room.
 
-    The kitchen door has a contact, the others are passages without one.
+    The kitchen and living room doors have a contact, the bedroom door has
+    none. This is the shape a version 1 store held: one plan per house.
     """
     return {
         "enabled": True,
@@ -51,7 +60,7 @@ def house_dict() -> dict[str, Any]:
             {
                 "id": "d_living",
                 "areas": ["hall", "living"],
-                "entity_id": None,
+                "entity_id": LIVING_DOOR,
                 "line": [[200, 400], [200, 480]],
             },
             {
@@ -110,7 +119,7 @@ def areas(hass: HomeAssistant) -> None:
 @pytest.fixture
 def contacts(hass: HomeAssistant) -> None:
     """Every contact closed."""
-    for entity_id in (WINDOW, FRONT_DOOR, KITCHEN_DOOR):
+    for entity_id in (WINDOW, FRONT_DOOR, KITCHEN_DOOR, LIVING_DOOR):
         hass.states.async_set(entity_id, "off")
 
 
@@ -131,7 +140,7 @@ async def setup_entry(
     contacts: None,
 ) -> MockConfigEntry:
     """The integration, set up with the invented flat."""
-    hass_storage[STORAGE_KEY] = {"version": 1, "key": STORAGE_KEY, "data": house_dict()}
+    hass_storage[STORAGE_KEY] = {"version": 2, "key": STORAGE_KEY, "data": house_dict()}
     mock_config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()

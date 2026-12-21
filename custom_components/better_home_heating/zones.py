@@ -6,13 +6,16 @@ That keeps the one rule the heating depends on testable without a running
 instance, and makes the panel and the entities read the same result.
 
 The rule: every opening that is open (and has been for its delay) cools its
-room. From there the cold spreads through every door that is open - a door
-without a contact counts as open - into the next room, and on, until no open
-door leads anywhere new.
+room. From there the cold spreads through every door that is open into the
+next room, and on, until no open door leads anywhere new.
+
+Only a contact that reports open counts as open. A door or opening whose
+state is not known - no contact, a contact that does not exist, or one that
+is unknown or unavailable - counts as closed: the cold never passes it.
 
 Temperatures: a room shows what it measures. A room that measures nothing
-takes the mean of the rooms it opens into (open door or passage), round by
-round, and is marked as an estimate.
+takes the mean of the rooms it opens into through open doors, round by round,
+and is marked as an estimate.
 """
 
 from __future__ import annotations
@@ -47,7 +50,6 @@ class Look(StrEnum):
 
     OPEN = "open"
     CLOSED = "closed"
-    PASSAGE = "passage"
     UNAVAILABLE = "unavailable"
     MISSING = "missing"
     NO_SENSOR = "no_sensor"
@@ -182,15 +184,16 @@ def calculate(
 
     # Doors: which pairs of rooms the cold can pass between.
     neighbours: dict[str, list[tuple[str, str]]] = {}
-    # Every open door and passage, also while the rule is switched off: the
-    # temperature estimate needs them either way.
+    # Every open door, also while the rule is switched off: the temperature
+    # estimate needs them either way.
     for door in house.doors:
         if any(area not in on_plan for area in door.areas):
             problems.append(Problem(ProblemKind.AREA_NOT_ON_PLAN, door.id))
             continue
         if door.entity_id is None:
-            looks[door.id] = Look.PASSAGE
-        elif is_open(door.id, door.entity_id) is None:
+            looks[door.id] = Look.NO_SENSOR
+            continue
+        if is_open(door.id, door.entity_id) is None:
             continue
         first, second = door.areas
         neighbours.setdefault(first, []).append((second, door.id))

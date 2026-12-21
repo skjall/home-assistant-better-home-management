@@ -42,6 +42,7 @@ def _anonymise(value: Any, alias: _Pseudonyms) -> Any:
                 "source",
                 "object_id",
                 "id",
+                "floor_id",
             ):
                 out[key] = alias(item)
             elif key in ("areas", "doors", "heating_entity_ids", "heaters") and all(

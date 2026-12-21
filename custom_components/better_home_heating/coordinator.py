@@ -24,7 +24,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, STORAGE_KEY, STORAGE_VERSION
-from .model import House, Room, house_from_dict, house_to_dict
+from .model import House, Room, house_from_dict, house_to_dict, migrate_v1
 from .svg import clean_or_raise
 from .zones import Contact, ContactState, Reading, Result, Thermostat, calculate
 
@@ -49,7 +49,9 @@ class BetterHomeHeatingCoordinator(DataUpdateCoordinator[Result]):
     ) -> None:
         """Prepare the store; nothing is read until async_load."""
         super().__init__(hass, _LOGGER, config_entry=entry, name=entry.title)
-        self.store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self.store: Store[dict[str, Any]] = _HouseStore(
+            hass, STORAGE_VERSION, STORAGE_KEY
+        )
         self.house = House()
         self._unsub_contacts: CALLBACK_TYPE | None = None
         self._unsub_timer: CALLBACK_TYPE | None = None
@@ -230,11 +232,11 @@ class BetterHomeHeatingCoordinator(DataUpdateCoordinator[Result]):
         Raises HomeAssistantError with a translation key; the panel shows the
         message next to what the user was doing, not as a dialog.
         """
-        plan = dict(raw.get("plan") or {})
-        if plan.get("svg"):
-            plan["svg"] = clean_or_raise(plan["svg"])
+        floors = raw.get("floors")
+        if isinstance(floors, list):
+            raw = {**raw, "floors": [_cleaned(floor) for floor in floors]}
         try:
-            house = house_from_dict({**raw, "plan": plan})
+            house = house_from_dict(raw)
         except probatio.Invalid as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -267,3 +269,27 @@ def _number(raw: Any) -> float | None:
     except TypeError, ValueError:
         return None
     return value if value == value and abs(value) != float("inf") else None
+
+
+def _cleaned(floor: Any) -> Any:
+    """Return a submitted floor with its uploaded plan cleaned."""
+    if not isinstance(floor, dict):
+        return floor  # the schema refuses it with a reason
+    plan = dict(floor.get("plan") or {})
+    if plan.get("svg"):
+        plan["svg"] = clean_or_raise(plan["svg"])
+    return {**floor, "plan": plan}
+
+
+class _HouseStore(Store[dict[str, Any]]):
+    """The stored house, brought up to the current version on load."""
+
+    async def _async_migrate_func(
+        self,
+        old_major_version: int,
+        old_minor_version: int,
+        old_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        if old_major_version == 1:
+            return migrate_v1(old_data)
+        raise NotImplementedError(old_major_version)
