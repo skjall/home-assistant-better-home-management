@@ -17,26 +17,6 @@
   },
   "packageRules": [
     {
-      "description": "The protocol package lives in this repository and release-please raises its pin together with the version in lib/. A Renovate PR for it would race that commit.",
-      "matchPackageNames": [
-        "better-home-heating-protocol"
-      ],
-      "enabled": false
-    },
-    {
-      "description": "The runtime dependency of the protocol package. It ends up in every install, so a human looks at it.",
-      "matchFileNames": [
-        "lib/better_home_heating_protocol/pyproject.toml"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "reviewers": [
-        "skjall"
-      ]
-    },
-    {
       "matchCategories": [
         "python"
       ],

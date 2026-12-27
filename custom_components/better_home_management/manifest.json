@@ -1,0 +1,16 @@
+{
+  "domain": "better_home_management",
+  "name": "Better Home Management",
+  "after_dependencies": ["matter", "mqtt", "zeroconf", "zha"],
+  "codeowners": ["@skjall"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
+  "documentation": "https://github.com/skjall/home-assistant-better-home-management",
+  "integration_type": "helper",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/skjall/home-assistant-better-home-management/issues",
+  "quality_scale": "custom",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

@@ -1,1 +1,1 @@
-"""Tests for Better Home Heating."""
+"""Tests for Better Home Management."""

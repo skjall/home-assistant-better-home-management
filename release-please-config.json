@@ -3,6 +3,7 @@
   "release-type": "simple",
   "bump-minor-pre-major": true,
   "initial-version": "0.1.0",
+  "bootstrap-sha": "29d7e9665a83094ad1ee0b8ddd2455e42eab47a0",
   "packages": {
     ".": {
       "changelog-path": "CHANGELOG.md",
@@ -10,7 +11,7 @@
       "extra-files": [
         {
           "type": "json",
-          "path": "custom_components/better_home_heating/manifest.json",
+          "path": "custom_components/better_home_management/manifest.json",
           "jsonpath": "$.version"
         }
       ]

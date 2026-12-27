@@ -55,7 +55,7 @@ jobs:
           pip install mypy -r requirements-test.txt
           python scripts/ha_test_requirements.py > /tmp/components.txt
           pip install -r /tmp/components.txt
-      - run: mypy --config-file mypy.ini custom_components/better_home_heating
+      - run: mypy --config-file mypy.ini custom_components/better_home_management
 
   test:
     runs-on: ubuntu-latest
@@ -75,7 +75,7 @@ jobs:
       - name: Run pytest
         run: |
           mkdir -p .artefakte
-          pytest --cov=custom_components/better_home_heating --cov-report="json:.artefakte/coverage.json"
+          pytest --cov=custom_components/better_home_management --cov-report="json:.artefakte/coverage.json"
       - name: Enforce the coverage floors
         run: python3 scripts/_ha_standards/run.py coverage
 

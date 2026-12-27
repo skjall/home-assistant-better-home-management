@@ -1,0 +1,113 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add Better Home Management",
+        "description": "Draw your floor plan in the Better Home Management panel afterwards. There is nothing to set up here."
+      }
+    },
+    "abort": {
+      "already_configured": "Better Home Management is already set up.",
+      "single_instance_allowed": "Better Home Management is already set up."
+    }
+  },
+  "device": {
+    "house": {
+      "name": "Better Home Management"
+    },
+    "room": {
+      "name": "{area} Better Home Management"
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "cold": {
+        "name": "Cold through open doors",
+        "state_attributes": {
+          "source": {
+            "name": "Source"
+          },
+          "path": {
+            "name": "Path"
+          },
+          "doors": {
+            "name": "Doors"
+          }
+        }
+      }
+    },
+    "switch": {
+      "active": {
+        "name": "Active"
+      },
+      "steering": {
+        "name": "Steering"
+      }
+    },
+    "sensor": {
+      "set_point": {
+        "name": "Set point",
+        "state_attributes": {
+          "reason": {
+            "name": "Reason",
+            "state": {
+              "target": "Target",
+              "window_open": "Window open",
+              "cold_through_doors": "Cold from next door",
+              "by_hand": "Changed by hand"
+            }
+          },
+          "target": {
+            "name": "Target"
+          }
+        }
+      }
+    },
+    "number": {
+      "target": {
+        "name": "Target temperature"
+      },
+      "frost": {
+        "name": "Frost protection"
+      },
+      "reaction": {
+        "name": "Reaction time"
+      }
+    }
+  },
+  "exceptions": {
+    "invalid_store": {
+      "message": "The saved floor plan could not be read: {detail}"
+    },
+    "not_stored": {
+      "message": "The floor plan could not be written to the disk of Home Assistant."
+    },
+    "invalid_house": {
+      "message": "The floor plan was not saved: {detail}"
+    },
+    "svg_too_large": {
+      "message": "The SVG file is too large (at most {max})."
+    },
+    "svg_doctype": {
+      "message": "The SVG file declares a document type or entities, which is not allowed."
+    },
+    "svg_malformed": {
+      "message": "The file is not a well-formed SVG."
+    },
+    "svg_not_svg": {
+      "message": "The file is not an SVG drawing."
+    },
+    "invalid_floor": {
+      "message": "The floor could not be settled: {detail}"
+    },
+    "mesh_not_measured": {
+      "message": "Not measured. The reason is in the log."
+    },
+    "mesh_not_followed": {
+      "message": "The device cannot be followed: no Zigbee integration knows it."
+    },
+    "mesh_not_heard": {
+      "message": "No router has heard the device just now."
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 <!-- Managed by ha-integration-standards. Do not edit: `ha-standards sync`
      rewrites this file. Project-specific guidance belongs in CLAUDE.md, which
-     imports this one. -->
+     imports this one and stays out of git. -->
 
 The ground rules for developing this integration. Every one of them exists
 because the obvious approach fails silently, so read the reason, not just the
@@ -21,9 +21,38 @@ Only the chat reply to the user is German.
 The `commit-message` gate rejects a message that misses its type or reads as
 German.
 
+## Before every push: how does this reflect on the maintainer?
+
+Everything pushed here is public, under the maintainer's name. Before you push
+a commit, open a pull request or cut a release, read it as a stranger would. A
+README that says "not built yet" about a released integration, a link to an
+internal note, a half-finished sentence, a real name or address from your own
+installation, a broken badge: each is taken as the maintainer's work. Fix it
+before it is pushed, not after.
+
+## README
+
+The README is for the person who might use the integration, not for whoever
+builds it. It describes what is released today, never a plan.
+
+- **Under the title, in plain words: what it does for the person using it.**
+  Not how it is built, not a status line.
+- **How to install it**, in a section of its own.
+- **No placeholders and no status lines**: "not built yet", "coming soon",
+  "TODO", "Status: not ...". Leave out anything that is not finished.
+- **No pointers to internal notes** (`docs/abstract.md`, plans, designs) in
+  place of a description. Design notes are for contributors; CONTRIBUTING.md
+  links them.
+- **It changes in the same PR as the behaviour it describes.** A README that
+  lags behind is wrong, and nobody notices until a user does.
+
+`ha-standards check` fails on a README without an introduction, without an
+installation section, with a placeholder or with a link to an internal note,
+and on any tracked `CLAUDE.md`.
+
 ## The quality tier is held, not claimed
 
-`custom_components/better_home_heating/quality_scale.yaml` is a promise. The
+`custom_components/better_home_management/quality_scale.yaml` is a promise. The
 `quality-scale` gate checks the part of it a machine can check and fails the
 commit when the code has drifted below the claim. Rules that need a human are
 listed in the package's `NOT_CHECKABLE`, so the gap between *checked* and
@@ -463,7 +492,7 @@ and `.github/workflows/quality.yml`.
 
 ## Deploying to a real installation
 
-`./deploy.sh` mirrors `custom_components/better_home_heating/` onto the Home Assistant
+`./deploy.sh` mirrors `custom_components/better_home_management/` onto the Home Assistant
 host over SSH, using `SERVER` and `HA_CONFIG` from `.env` (template:
 `.env.example`). It is a development shortcut — users install through HACS.
 Home Assistant has to be restarted afterwards; do that only when asked.

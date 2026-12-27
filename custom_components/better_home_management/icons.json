@@ -1,0 +1,51 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "cold": {
+        "default": "mdi:home-thermometer-outline",
+        "state": {
+          "on": "mdi:snowflake-alert"
+        }
+      }
+    },
+    "switch": {
+      "active": {
+        "default": "mdi:home-thermometer",
+        "state": {
+          "off": "mdi:home-off-outline"
+        }
+      },
+      "steering": {
+        "default": "mdi:radiator",
+        "state": {
+          "off": "mdi:radiator-off"
+        }
+      }
+    },
+    "sensor": {
+      "set_point": {
+        "default": "mdi:thermostat",
+        "state_attributes": {
+          "reason": {
+            "state": {
+              "window_open": "mdi:window-open-variant",
+              "cold_through_doors": "mdi:snowflake",
+              "by_hand": "mdi:hand-back-right"
+            }
+          }
+        }
+      }
+    },
+    "number": {
+      "target": {
+        "default": "mdi:thermometer"
+      },
+      "frost": {
+        "default": "mdi:snowflake-thermometer"
+      },
+      "reaction": {
+        "default": "mdi:timer-sand"
+      }
+    }
+  }
+}

@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
-from custom_components.better_home_heating.const import DOMAIN, STORAGE_KEY
+from custom_components.better_home_management.const import (
+    DOMAIN,
+    PANEL_URL,
+    STORAGE_KEY,
+)
 
 from .conftest import KITCHEN_DOOR, WINDOW, house_dict
 
@@ -100,13 +105,43 @@ async def test_save_without_a_room_change_recalculates_in_place(
     assert set(setup_entry.runtime_data.data.affected) == {"kitchen"}
 
 
+async def test_save_leaves_the_calculation_switched_as_it_is(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    await setup_entry.runtime_data.async_set_enabled(False)
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/save", "house": house_dict()})
+    msg = await client.receive_json()
+    assert msg["success"] and msg["result"]["enabled"] is False
+    assert setup_entry.runtime_data.house.enabled is False
+
+
+async def test_save_is_refused_when_the_file_was_not_written(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    before = setup_entry.runtime_data.house
+    house = house_dict()
+    house["floors"][0]["doors"].pop()
+    client = await hass_ws_client(hass)
+    # Home Assistant logs a failed write and goes on.
+    with patch.object(setup_entry.runtime_data.store, "async_save"):
+        await client.send_json_auto_id({"type": f"{DOMAIN}/save", "house": house})
+        msg = await client.receive_json()
+    assert msg["error"]["code"] == "not_stored"
+    assert setup_entry.runtime_data.house == before
+
+
 async def test_save_refuses_an_invalid_house_with_a_key(
     hass: HomeAssistant,
     setup_entry: MockConfigEntry,
     hass_ws_client: WebSocketGenerator,
 ) -> None:
     house = house_dict()
-    house["floors"][0]["openings"][0]["delay"] = -1
+    house["floors"][0]["openings"][0]["open_delay"] = -1
     client = await hass_ws_client(hass)
     await client.send_json_auto_id({"type": f"{DOMAIN}/save", "house": house})
     msg = await client.receive_json()
@@ -184,3 +219,133 @@ async def test_subscribe_carries_how_each_door_and_opening_looks(
     assert looks["d_bedroom"] == "no_sensor"
     assert looks["d_kitchen"] == "closed"
     assert looks["o_window"] == "closed"
+
+
+async def test_settle_returns_where_the_walls_stand(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    client = await hass_ws_client(hass)
+    floor = house_dict()["floors"][0]
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/settle", "floor": floor, "before": floor, "scale": 50}
+    )
+    msg = await client.receive_json()
+    assert msg["success"]
+    walls = {w["id"]: w for w in msg["result"]["walls"]}
+    assert set(walls) == {w["id"] for w in floor["walls"]}
+    assert {w["state"] for w in walls.values()} == {"assumed"}
+    assert msg["result"]["conflicts"] == []
+
+
+async def test_settle_refuses_a_floor_that_does_not_fit(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/settle", "floor": {"walls": "no"}, "scale": 50}
+    )
+    msg = await client.receive_json()
+    assert msg["error"]["code"] == "invalid_floor"
+
+
+async def test_settle_refuses_a_held_face_on_a_missing_wall(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    client = await hass_ws_client(hass)
+    floor = house_dict()["floors"][0]
+    await client.send_json_auto_id(
+        {
+            "type": f"{DOMAIN}/settle",
+            "floor": floor,
+            "held": [{"wall": "nowhere", "side": 1}],
+            "scale": 50,
+        }
+    )
+    msg = await client.receive_json()
+    assert msg["error"]["code"] == "invalid_floor"
+
+
+async def test_a_new_room_keeps_the_panel_and_its_page_listening(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    removed: list[bool] = []
+    hass.bus.async_listen(
+        "panels_updated",
+        lambda _: removed.append(PANEL_URL not in hass.data["frontend_panels"]),
+    )
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/subscribe"})
+    assert (await client.receive_json())["success"]
+    await client.receive_json()
+
+    before = setup_entry.runtime_data
+    house = house_dict()
+    house["floors"][0]["rooms"] = house["floors"][0]["rooms"][:3]
+    house["floors"][0]["doors"] = house["floors"][0]["doors"][:2]
+    await before.async_save(house)
+    await hass.async_block_till_done()
+    assert setup_entry.runtime_data is not before
+    assert removed == []
+
+    # The page hears what the reloaded entry works out.
+    await client.receive_json()
+    hass.states.async_set(WINDOW, "on")
+    await hass.async_block_till_done()
+    event = await client.receive_json()
+    assert "kitchen" in event["event"]["affected"]
+
+    # Switched off by the user the panel goes, as before.
+    assert await hass.config_entries.async_unload(setup_entry.entry_id)
+    assert PANEL_URL not in hass.data["frontend_panels"]
+
+
+async def test_the_panel_hears_where_a_windows_shutters_stand(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    house = house_dict()
+    house["floors"][0]["openings"][0] |= {
+        "fixed": True,
+        "outer_cover": "cover.out",
+        "inner_cover": "cover.gone",
+    }
+    hass.states.async_set(
+        "cover.out", "open", {"current_position": 40, "supported_features": 15}
+    )
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/save", "house": house})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    data = setup_entry.runtime_data.data
+    assert str(data.looks["o_window"]) == "closed"
+    cover = data.covers["cover.out"]
+    assert (cover.state, cover.position) == ("open", 40)
+    assert cover.settable and cover.stops
+    assert data.covers["cover.gone"].state is None
+    # One that cannot tell where it stands is there all the same.
+    hass.states.async_set("cover.out", "unknown", {"supported_features": 11})
+    await hass.async_block_till_done()
+    cover = setup_entry.runtime_data.data.covers["cover.out"]
+    assert (cover.state, cover.position, cover.stops) == ("unknown", None, True)
+
+    await client.send_json_auto_id({"type": f"{DOMAIN}/subscribe"})
+    assert (await client.receive_json())["success"]
+    await client.receive_json()
+    hass.states.async_set("cover.out", "closing", {"current_position": 30})
+    await hass.async_block_till_done()
+    event = (await client.receive_json())["event"]
+    assert event["covers"]["cover.out"] == {
+        "state": "closing",
+        "position": 30,
+        "settable": False,
+        "stops": False,
+    }

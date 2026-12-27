@@ -9,7 +9,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.better_home_heating.const import DOMAIN, STORAGE_KEY
+from custom_components.better_home_management.const import (
+    DOMAIN,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+)
+from custom_components.better_home_management.model import migrate_v2, migrate_v3
 
 WINDOW = "binary_sensor.kitchen_window"
 FRONT_DOOR = "binary_sensor.front_door"
@@ -18,7 +23,15 @@ LIVING_DOOR = "binary_sensor.living_door"
 
 
 def house_dict() -> dict[str, Any]:
-    """The invented flat as the only floor of a house."""
+    """The invented flat as the only floor of a house, drawn as walls."""
+    house = migrate_v3(migrate_v2(house_v2_dict()))
+    # The window counts at once, so a test need not wait for it.
+    house["floors"][0]["openings"][0]["open_delay"] = 0
+    return house
+
+
+def house_v2_dict() -> dict[str, Any]:
+    """The invented flat as a version 2 store held it: room outlines."""
     flat = flat_dict()
     enabled = flat.pop("enabled")
     return {"enabled": enabled, "floors": [{"id": "floor_1", **flat}]}
@@ -39,7 +52,6 @@ def flat_dict() -> dict[str, Any]:
                 "area_id": "kitchen",
                 "shape": [[200, 0], [600, 0], [600, 300], [200, 300]],
                 "temperature_entity_id": "sensor.kitchen_temperature",
-                "heating_entity_ids": ["climate.kitchen_radiator"],
             },
             {
                 "area_id": "living",
@@ -127,7 +139,7 @@ def contacts(hass: HomeAssistant) -> None:
 def mock_config_entry() -> MockConfigEntry:
     """The single entry."""
     return MockConfigEntry(
-        domain=DOMAIN, title="Better Home Heating", unique_id=DOMAIN, data={}
+        domain=DOMAIN, title="Better Home Management", unique_id=DOMAIN, data={}
     )
 
 
@@ -140,7 +152,11 @@ async def setup_entry(
     contacts: None,
 ) -> MockConfigEntry:
     """The integration, set up with the invented flat."""
-    hass_storage[STORAGE_KEY] = {"version": 2, "key": STORAGE_KEY, "data": house_dict()}
+    hass_storage[STORAGE_KEY] = {
+        "version": STORAGE_VERSION,
+        "key": STORAGE_KEY,
+        "data": house_dict(),
+    }
     mock_config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()

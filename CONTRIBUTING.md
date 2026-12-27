@@ -11,7 +11,7 @@ python3 -m venv .venv && .venv/bin/pip install pre-commit
 
 From then on every commit runs ruff, `mypy --strict`, the full test suite and
 the gates under `scripts/_ha_standards/`: the quality tier that
-`custom_components/better_home_heating/quality_scale.yaml` claims has to survive its
+`custom_components/better_home_management/quality_scale.yaml` claims has to survive its
 check, and the coverage floors that tier requires have to hold.
 
 Those gates are written by `ha-integration-standards` and are not maintained
@@ -35,13 +35,6 @@ is not the one users have.
 The source is mounted read-only and the container runs as your own user, so a
 test run cannot leave anything behind in the working tree. Everything a run
 produces lands in `.artefakte/`.
-
-## Changing the device protocol
-
-`lib/better_home_heating_protocol/` is the only place that knows the wire format, and
-[docs/protocol.md](docs/protocol.md) is the record of how each byte offset was
-established. If you change one, change the other, and say what you verified it
-against — a real device, or the vendor app.
 
 ## Commit messages
 

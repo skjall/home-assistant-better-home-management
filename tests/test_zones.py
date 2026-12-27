@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
-from custom_components.better_home_heating.model import house_from_dict
-from custom_components.better_home_heating.zones import (
+from custom_components.better_home_management.model import (
+    OUTSIDE,
+    house_from_dict,
+    house_to_dict,
+)
+from custom_components.better_home_management.zones import (
     Contact,
     ContactState,
+    Look,
     ProblemKind,
     Reading,
+    Result,
+    SourceKind,
     Temperature,
     calculate,
 )
@@ -75,6 +83,65 @@ def test_cold_spreads_through_open_doors_but_not_through_a_door_without_contact(
     assert living.doors == ("d_kitchen", "d_living")
 
 
+def cold_hall() -> dict:
+    raw = house_dict()
+    next(r for r in raw["floors"][0]["rooms"] if r["area_id"] == "hall")["cold"] = True
+    return raw
+
+
+def test_a_cold_room_is_cold_all_the_time_without_any_contact() -> None:
+    result = run(contacts(), cold_hall())
+    assert set(result.affected) == {"hall"}
+    hall = result.affected["hall"]
+    assert (hall.kind, hall.source, hall.doors) == (SourceKind.COLD_ROOM, "hall", ())
+
+
+def test_a_room_in_a_cold_unit_is_cold_as_if_marked_itself() -> None:
+    raw = house_dict()
+    raw["units"] = [{"label_id": "halls", "cold": True}]
+    house = house_from_dict(raw)
+    labels = {"hall": ["halls"], "kitchen": ["flat"]}
+    result = calculate(house, contacts().get, AREAS, NOW, None, labels)
+    assert set(result.affected) == {"hall"}
+    assert result.affected["hall"].kind is SourceKind.COLD_ROOM
+
+
+def test_a_unit_not_marked_cold_cools_nothing() -> None:
+    raw = house_dict()
+    raw["units"] = [{"label_id": "halls"}]
+    result = calculate(
+        house_from_dict(raw), contacts().get, AREAS, NOW, None, {"hall": ["halls"]}
+    )
+    assert result.affected == {}
+
+
+def test_a_cold_room_cools_whatever_an_open_door_joins_it_to() -> None:
+    result = run(contacts(kitchen_door=ContactState.OPEN), cold_hall())
+    assert set(result.affected) == {"hall", "kitchen"}
+    kitchen = result.affected["kitchen"]
+    assert kitchen.kind is SourceKind.COLD_ROOM
+    assert (kitchen.source, kitchen.doors, kitchen.areas) == (
+        "hall",
+        ("d_kitchen",),
+        ("hall", "kitchen"),
+    )
+
+
+def test_a_cold_room_counts_for_nothing_while_the_rule_is_off() -> None:
+    raw = cold_hall()
+    raw["enabled"] = False
+    assert run(contacts(), raw).affected == {}
+
+
+def test_an_open_window_in_a_cold_room_stays_the_cause() -> None:
+    raw = cold_hall()
+    next(r for r in raw["floors"][0]["rooms"] if r["area_id"] == "kitchen")["cold"] = (
+        True
+    )
+    result = run(contacts(window=ContactState.OPEN), raw)
+    assert result.affected["kitchen"].kind is SourceKind.OPENING
+
+
 def test_a_delayed_opening_waits_and_says_when_it_counts() -> None:
     since = NOW - timedelta(seconds=20)
     states = contacts()
@@ -120,6 +187,32 @@ def test_a_door_without_a_contact_is_drawn_counts_as_closed_and_is_no_problem() 
     assert set(result.affected) == {"kitchen"}
     assert result.looks["d_kitchen"] == "no_sensor"
     assert not any(p.object_id == "d_kitchen" for p in result.problems)
+
+
+def test_a_door_without_a_contact_set_open_lets_the_cold_through() -> None:
+    raw = house_dict()
+    raw["floors"][0]["doors"][0]["entity_id"] = None
+    raw["floors"][0]["doors"][0]["angle"] = 90
+    result = run(contacts(window=ContactState.OPEN), raw)
+    assert set(result.affected) == {"kitchen", "hall"}
+    assert result.looks["d_kitchen"] == "open"
+
+
+def test_a_door_without_a_contact_set_shut_is_closed() -> None:
+    raw = house_dict()
+    raw["floors"][0]["doors"][0]["entity_id"] = None
+    raw["floors"][0]["doors"][0]["angle"] = 0
+    result = run(contacts(window=ContactState.OPEN), raw)
+    assert set(result.affected) == {"kitchen"}
+    assert result.looks["d_kitchen"] == "closed"
+
+
+def test_the_angle_of_a_door_with_a_contact_changes_nothing() -> None:
+    raw = house_dict()
+    raw["floors"][0]["doors"][0]["angle"] = 45
+    result = run(contacts(window=ContactState.OPEN), raw)
+    assert set(result.affected) == {"kitchen"}
+    assert result.looks["d_kitchen"] == "closed"
 
 
 def test_an_unavailable_door_counts_as_closed_and_is_reported() -> None:
@@ -208,7 +301,7 @@ def test_cold_crosses_floors_only_through_an_open_door() -> None:
     raw["floors"].append(
         {
             "id": "floor_2",
-            "rooms": [{"area_id": "attic", "shape": [[0, 0], [9, 0], [9, 9]]}],
+            "rooms": [{"area_id": "attic", "point": [5, 5]}],
             "doors": [
                 {"id": "d_stairs", "areas": ["hall", "attic"]},
             ],
@@ -229,7 +322,7 @@ def test_an_open_stair_door_carries_cold_between_two_bound_floors() -> None:
         {
             "id": "floor_2",
             "floor_id": "upstairs",
-            "rooms": [{"area_id": "attic", "shape": [[0, 0], [9, 0], [9, 9]]}],
+            "rooms": [{"area_id": "attic", "point": [5, 5]}],
             "doors": [
                 {
                     "id": "d_stairs",
@@ -243,3 +336,139 @@ def test_an_open_stair_door_carries_cold_between_two_bound_floors() -> None:
     states["binary_sensor.stairs"] = Contact(ContactState.OPEN, NOW)
     result = calculate(house_from_dict(raw), states.get, AREAS | {"attic"}, NOW)
     assert result.affected["attic"].doors == ("d_kitchen", "d_stairs")
+
+
+def door_out(entity_id: str | None = KITCHEN_DOOR, angle: int | None = None) -> dict:
+    """The test house with the kitchen door leading outside instead of the hall."""
+    raw = house_dict()
+    door = raw["floors"][0]["doors"][0]
+    door.update(areas=["kitchen", OUTSIDE], entity_id=entity_id, angle=angle)
+    return raw
+
+
+def test_an_open_door_to_outside_lets_the_cold_in() -> None:
+    result = run(contacts(kitchen_door=ContactState.OPEN), door_out())
+    kitchen = result.affected["kitchen"]
+    assert set(result.affected) == {"kitchen"}
+    assert kitchen.kind is SourceKind.OUTSIDE
+    assert (kitchen.source, kitchen.doors, kitchen.areas) == (
+        OUTSIDE,
+        ("d_kitchen",),
+        (OUTSIDE, "kitchen"),
+    )
+    assert not result.problems
+
+
+def test_a_closed_door_to_outside_keeps_it_out() -> None:
+    assert run(contacts(), door_out()).affected == {}
+
+
+def test_a_door_to_outside_without_a_contact_set_open_lets_the_cold_in() -> None:
+    result = run(contacts(), door_out(entity_id=None, angle=90))
+    assert set(result.affected) == {"kitchen"}
+
+
+def test_a_passage_to_outside_is_open_for_good() -> None:
+    raw = door_out(entity_id=None)
+    raw["floors"][0]["doors"][0]["passage"] = True
+    result = run(contacts(), raw)
+    assert set(result.affected) == {"kitchen"}
+    assert result.looks["d_kitchen"] is Look.OPEN
+
+
+def test_a_shut_window_goes_on_counting_for_its_closing_delay() -> None:
+    raw = house_dict()
+    raw["floors"][0]["openings"][0] |= {"open_delay": 10, "close_delay": 30}
+    house = house_from_dict(raw)
+
+    def look(
+        state: ContactState, for_seconds: int, counting: dict[str, datetime | None]
+    ) -> Result:
+        states = contacts()
+        states[WINDOW] = Contact(state, NOW - timedelta(seconds=for_seconds))
+        return calculate(house, states.get, AREAS, NOW, counting=counting)
+
+    # Shut before it ever counted: nothing goes on.
+    assert look(ContactState.CLOSED, 5, {}).affected == {}
+    still = look(ContactState.CLOSED, 5, {"o_window": None})
+    assert set(still.affected) == {"kitchen"}
+    assert still.next_check == still.closing["o_window"] == NOW + timedelta(seconds=25)
+    assert still.counting == {"o_window": NOW - timedelta(seconds=5)}
+    # Opened again meanwhile it never stopped, whatever its opening delay.
+    again = look(ContactState.OPEN, 1, {"o_window": None})
+    assert (set(again.affected), again.pending) == ({"kitchen"}, {})
+    # A contact dropping out does not start the closing delay anew.
+    shut = {"o_window": NOW - timedelta(seconds=25)}
+    dropped = look(ContactState.UNAVAILABLE, 1, dict(shut))
+    assert dropped.next_check == NOW + timedelta(seconds=5)
+    over = look(ContactState.CLOSED, 30, {"o_window": None})
+    assert (over.affected, over.counting) == ({}, {})
+
+
+def test_an_open_window_is_the_cause_before_one_already_shut() -> None:
+    raw = house_dict()
+    first = raw["floors"][0]["openings"][0] | {"close_delay": 30}
+    second = first | {"id": "o_second", "entity_id": "binary_sensor.second"}
+    raw["floors"][0]["openings"] = [first, second]
+    states = contacts()
+    states[WINDOW] = Contact(ContactState.CLOSED, NOW)
+    states["binary_sensor.second"] = Contact(ContactState.OPEN, NOW)
+    result = calculate(
+        house_from_dict(raw), states.get, AREAS, NOW, counting={"o_window": None}
+    )
+    assert set(result.closing) == {"o_window"}
+    assert result.affected["kitchen"].source == "o_second"
+
+
+def permeable(*between: list[str]) -> dict[str, Any]:
+    """Return the flat with a wall that shuts nothing off."""
+    raw = house_dict()
+    raw["floors"][0]["walls"].append(
+        {
+            "id": "w_beams",
+            "line": [[600, 0], [600, 300]],
+            "thickness": 0.115,
+            "permeable": True,
+            "between": list(between),
+        }
+    )
+    return raw
+
+
+def test_cold_passes_a_permeable_wall() -> None:
+    raw = permeable(["kitchen", "bedroom"], ["kitchen", "gone"])
+    result = run(contacts(window=ContactState.OPEN), raw)
+    assert set(result.affected) == {"kitchen", "bedroom"}
+    cause = result.affected["bedroom"]
+    assert (cause.doors, cause.areas) == (("w_beams",), ("kitchen", "bedroom"))
+
+
+def test_a_permeable_wall_to_outside_is_cold_for_good() -> None:
+    result = run(contacts(), permeable(["bedroom", OUTSIDE]))
+    assert result.affected["bedroom"].kind is SourceKind.OUTSIDE
+
+
+def test_a_permeable_wall_is_kept_as_it_was_stored() -> None:
+    floor = house_to_dict(house_from_dict(permeable(["kitchen", "bedroom"])))["floors"]
+    wall = next(w for w in floor[0]["walls"] if w["id"] == "w_beams")
+    assert (wall["permeable"], wall["between"]) == (True, [["kitchen", "bedroom"]])
+
+
+def test_cold_in_one_part_of_a_room_is_cold_in_all_of_it() -> None:
+    raw = house_dict()
+    # The kitchen goes on upstairs, where a window of its own stands open.
+    window = raw["floors"][0]["openings"].pop(0) | {"area_id": "kitchen"}
+    raw["floors"].append(
+        {
+            "id": "up",
+            "plan": raw["floors"][0]["plan"],
+            "rooms": [{"area_id": "kitchen", "point": [10, 10]}],
+            "openings": [window],
+        }
+    )
+    result = run(
+        contacts(window=ContactState.OPEN, kitchen_door=ContactState.OPEN), raw
+    )
+    # From the kitchen upstairs through the door of the kitchen downstairs.
+    assert set(result.affected) == {"kitchen", "hall"}
+    assert result.affected["hall"].doors == ("d_kitchen",)
